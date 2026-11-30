@@ -5,9 +5,10 @@ profile: 64 MiB memory, 3 passes, 4 lanes). Stored hashes carry their own
 parameters, so raising the cost later only needs `needs_rehash()` at login.
 
 Tokens: 256 random bits, URL-safe, with a short prefix (``tp_at_`` access,
-``tp_rt_`` refresh) so a leaked token is recognisable to secret scanners and
-can never be confused with a device token. The server stores SHA-256 only:
-a copy of the database does not let anyone sign in.
+``tp_rt_`` refresh, ``tp_mt_`` two-factor challenge) so a leaked token is
+recognisable to secret scanners and can never be confused with a device
+token. The server stores SHA-256 only: a copy of the database does not let
+anyone sign in.
 """
 
 import hashlib
@@ -19,6 +20,7 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 
 ACCESS_PREFIX = "tp_at_"
 REFRESH_PREFIX = "tp_rt_"
+MFA_CHALLENGE_PREFIX = "tp_mt_"
 
 _hasher = PasswordHasher()
 

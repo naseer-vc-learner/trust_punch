@@ -94,7 +94,7 @@ def user_roles(
 def grant_role(
     user_id: Id,
     body: GrantRequest,
-    access: Annotated[Access, require("roles.assign")],
+    access: Annotated[Access, require("roles.assign", step_up=True)],
     conn: Conn,
 ) -> Assignment:
     _user_in_tenant(conn, access, user_id)
@@ -122,7 +122,7 @@ def grant_role(
 def revoke_role(
     user_id: Id,
     assignment_id: Id,
-    access: Annotated[Access, require("roles.assign")],
+    access: Annotated[Access, require("roles.assign", step_up=True)],
     conn: Conn,
 ) -> Response:
     try:

@@ -11,26 +11,31 @@ from app.core.config import DEFAULT_TENANT_ID as T1
 from app.core.db import engine
 from app.main import app
 from app.modules.roles import service as roles
-from app.modules.users import service as users
-from app.rbac.permissions import MATRIX
+from app.rbac.permissions import MATRIX, MFA_REQUIRED_ROLES
+from tests.helpers import PASSWORD, enroll, make_user, sign_in
 
 client = TestClient(app)
-PASSWORD = "correct horse battery"
+
+_SECRETS: dict[str, str] = {}
+_STATE: dict[str, object] = {}
+
+
+@pytest.fixture(autouse=True)
+def _use_clock(clock):
+    """Admin accounts must use two-factor, so these helpers answer the challenge."""
+    _SECRETS.clear()
+    _STATE["clock"] = clock
 
 
 def _user(name: str, *grants: tuple[str, str, str | None], tenant: str = T1) -> str:
-    with engine().connect() as conn:
-        user_id = users.create_user(conn, tenant, name, name.title(), PASSWORD)
-        conn.commit()
-        for role, scope_type, scope_id in grants:
-            roles.grant(conn, None, tenant, user_id, role, scope_type, scope_id)
+    user_id = make_user(name, *grants, tenant=tenant)
+    if any(role in MFA_REQUIRED_ROLES for role, _, _ in grants):
+        _SECRETS[name], _ = enroll(user_id, name, _STATE["clock"], tenant)
     return user_id
 
 
 def _token(name: str) -> dict[str, str]:
-    r = client.post("/v1/auth/login", json={"username": name, "password": PASSWORD})
-    assert r.status_code == 200, r.text
-    return {"Authorization": f"Bearer {r.json()['accessToken']}"}
+    return sign_in(client, _STATE["clock"], name, PASSWORD, _SECRETS.get(name))
 
 
 def _grant(as_user: str, user_id: str, role: str, scope_type: str, scope_id: str | None = None):
