@@ -670,7 +670,7 @@ class PunchTimingsPanel extends StatelessWidget {
                         person: s.person, detail: s.detail),
                   const Divider(color: Colors.white38, height: 12),
                   row('App working', timings.appTime, bold: true),
-                  row('Worker (blink, turn, choose)', timings.personTime,
+                  row('Worker (turn, choose)', timings.personTime,
                       person: true),
                   row('Screens, animations, frames', timings.other),
                   row('Total', timings.total, bold: true),
