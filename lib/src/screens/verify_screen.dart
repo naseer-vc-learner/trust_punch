@@ -95,8 +95,9 @@ class _VerifyScreenState extends State<VerifyScreen> {
   bool get _ownsCamera => widget.camera == null;
 
   /// How long to keep watching, after the challenge passed without one, for
-  /// a frontal open-eyed frame of the same face. A quick double blink can
-  /// end before any; the photo fallback costs more and matches worse.
+  /// a frontal open-eyed frame of the same face. A turn started before the
+  /// face was steady can end without one; the photo fallback costs more and
+  /// matches worse.
   static const frontalWait = Duration(milliseconds: 500);
 
   /// The most frontal frame of the live face during the challenge: matched
@@ -113,6 +114,9 @@ class _VerifyScreenState extends State<VerifyScreen> {
   _Stage _stage = _Stage.checking;
   String _message = '';
   String _hint = '';
+
+  /// How far the asked-for head turn has got, 0 to 1.
+  double _progress = 0;
   Site? _site;
   double _distance = 0;
 
@@ -272,9 +276,11 @@ class _VerifyScreenState extends State<VerifyScreen> {
       await _time('Open camera (rest after GPS)', _camera.initialize);
     }
     if (!mounted) return;
-    setState(() => _hint = _detector.hint);
+    setState(() {
+      _hint = _livenessHint;
+      _progress = 0;
+    });
     widget.speech.say(switch (_detector.prompt) {
-      LivenessPrompt.blinkTwice => Phrase.blinkTwice,
       LivenessPrompt.turnLeft => Phrase.turnLeft,
       LivenessPrompt.turnRight => Phrase.turnRight,
     });
@@ -282,6 +288,9 @@ class _VerifyScreenState extends State<VerifyScreen> {
     // First a face has to appear, then the worker does the challenge.
     final untilFace = Stopwatch()..start();
     Stopwatch? challenge;
+    // When the head first turned far enough; a pass can come later, once
+    // the minimum number of frames is in.
+    Duration? turnReached;
     await _camera.streamFrames((faces, frame) {
       if (_identifying || !mounted) return;
       if (_passed) {
@@ -296,13 +305,27 @@ class _VerifyScreenState extends State<VerifyScreen> {
       }
       _detector.addFrame(faces);
       if (faces.length == 1) _picker.consider(faces.single, frame);
+      if (turnReached == null && _detector.turnReached) {
+        turnReached = challenge?.elapsed;
+      }
 
       if (_detector.isSatisfied) {
         _passed = true;
+        final took = challenge?.elapsed ?? Duration.zero;
         _timings?.add(
           'Liveness (${_detector.prompt.name})',
-          challenge?.elapsed ?? Duration.zero,
+          took,
           person: true,
+        );
+        // Whether the camera and ML Kit kept up, and whether the frame
+        // minimum held a finished turn back.
+        final stats = _camera.streamStats;
+        if (stats != null) _timings?.add(stats.describe(), Duration.zero);
+        _timings?.add(
+          'Turn reached → passed +'
+          '${formatTiming(took - (turnReached ?? took))} '
+          '(${_detector.frames} frames)',
+          Duration.zero,
         );
         // The frame must be of the face that just passed: the same face ML
         // Kit has been tracking, not one swapped in mid-challenge.
@@ -316,10 +339,20 @@ class _VerifyScreenState extends State<VerifyScreen> {
         }
         return;
       }
-      final hint = _detector.hint;
-      if (hint != _hint) setState(() => _hint = hint);
+      final hint = _livenessHint;
+      final progress = _detector.progress;
+      if (hint != _hint || progress != _progress) {
+        setState(() {
+          _hint = hint;
+          _progress = progress;
+        });
+      }
     });
   }
+
+  /// Only said when something is wrong: the arrow and the bar say the rest.
+  String get _livenessHint =>
+      _detector.sawFace ? '' : t(_lang, T.keepFaceInView);
 
   /// A frontal frame arrived, or the wait for one is over.
   void _endFrontalWait() {
@@ -618,17 +651,20 @@ class _VerifyScreenState extends State<VerifyScreen> {
           color: Theme.of(context).colorScheme.surfaceContainerHighest,
           child: Column(
             children: [
-              Text(
-                t(_lang, switch (_detector.prompt) {
-                  LivenessPrompt.blinkTwice => T.lookStraight,
-                  LivenessPrompt.turnLeft => T.turnLeftSlight,
-                  LivenessPrompt.turnRight => T.turnRightSlight,
-                }),
-                style: Theme.of(context).textTheme.headlineSmall,
-                textAlign: TextAlign.center,
+              _TurnCue(
+                left: _detector.prompt == LivenessPrompt.turnLeft,
+                label: t(
+                  _lang,
+                  _detector.prompt == LivenessPrompt.turnLeft
+                      ? T.turnLeftNow
+                      : T.turnRightNow,
+                ),
+                progress: _progress,
               ),
-              const SizedBox(height: 8),
-              Text(_hint, textAlign: TextAlign.center),
+              if (_hint.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(_hint, textAlign: TextAlign.center),
+              ],
               const SizedBox(height: 12),
               Chip(
                 avatar: const Icon(Icons.place, size: 18),
@@ -708,6 +744,61 @@ class _ChoiceButton extends StatelessWidget {
 }
 
 /// A progress step: icon, title, spinner. Refusals use [PunchFailureView].
+/// The head-turn challenge at a glance: a big arrow, two words, and a bar
+/// that fills as the head turns, so nobody has to read or wait for speech.
+class _TurnCue extends StatelessWidget {
+  const _TurnCue({
+    required this.left,
+    required this.label,
+    required this.progress,
+  });
+
+  final bool left;
+  final String label;
+  final double progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    // The arrow points the way the worker's head goes, which is also the
+    // way it moves in the mirrored preview. Pinned left-to-right so an RTL
+    // language (Urdu) doesn't flip it.
+    final arrow = Directionality(
+      textDirection: TextDirection.ltr,
+      child: Icon(
+        left ? Icons.arrow_back_rounded : Icons.arrow_forward_rounded,
+        key: ValueKey(left ? 'turn-left-arrow' : 'turn-right-arrow'),
+        size: 88,
+        color: colors.primary,
+      ),
+    );
+    return Column(
+      children: [
+        arrow,
+        Text(
+          label,
+          style: Theme.of(context)
+              .textTheme
+              .headlineMedium
+              ?.copyWith(fontWeight: FontWeight.bold),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 12),
+        Directionality(
+          textDirection: left ? TextDirection.rtl : TextDirection.ltr,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 12,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _Centered extends StatelessWidget {
   const _Centered({required this.icon, required this.title});
 

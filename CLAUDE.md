@@ -65,7 +65,7 @@ lib/
     services/
       face_recognizer.dart       TFLite embeddings, 1:1 verify + 1:N identify + duplicate check
       face_capture_service.dart  front camera + ML Kit stream
-      liveness_detector.dart     blink / head-turn verdict
+      liveness_detector.dart     head-turn verdict (left or right, 20°, ≥ 8 frames)
       location_service.dart      GPS fix, 50 m geofence, site ranking
       integrity_service.dart     jailbreak / emulator check
       speech_service.dart        TTS, voice availability, fallback voices
@@ -100,6 +100,16 @@ failure: device not jailbroken → GPS fix is real, precise to ±30 m, and
 within 50 m of a known site → liveness challenge passed → face matches
 someone enrolled.
 
+**The liveness challenge is a head turn**, left or right at random (no
+"blink twice": it was the slowest, 0.4–3.9 s, and a photo with the eyes cut
+out can blink). The screen shows a big arrow (pinned left-to-right so Urdu
+doesn't flip it), two words (`T.turnLeftNow`/`turnRightNow`) and a bar that
+fills as the head turns; speech says the same. Pass = yaw ≥ 20°
+(`LivenessDetector.turnDegrees`, deliberately not lowered) after at least 8
+frames. The timings add the camera/ML Kit rate (`StreamStats`: frames
+checked of arrived, per second, ms per detection) and how long the frame
+minimum held a finished turn back (`Turn reached → passed +…`).
+
 Once the face is known, `siteFor(worker, locations in range)` picks which
 location the punch belongs to: only the worker's own projects count
 (`canPunchAt`), and where several share the place the shift decides; it
@@ -127,7 +137,7 @@ only when a worker record changes. `FramePicker` keeps up to 3 frontal
 frames from different moments (≥ 200 ms apart; the most frontal can be
 blurred), tried in turn before the photo, each under the same threshold and
 margin; once liveness passes, only that tracked face counts. If the challenge ended without a
-frontal frame (a quick double blink), the screen watches up to 0.5 s more
+frontal frame (eyes shut, or a turn too quick to catch one), the screen watches up to 0.5 s more
 (`frontalWait`) before falling back. The camera (and the model) start
 opening during the GPS fix; `FaceCaptureService.initialize` is shared, so
 waiting on it again is free. If there is no usable frame or it does not match

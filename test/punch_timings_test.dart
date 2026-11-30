@@ -8,7 +8,7 @@ import 'package:trust_punch/src/services/punch_timings.dart';
 PunchTimings _sample() => PunchTimings()
   ..add('GPS fix', const Duration(milliseconds: 2400))
   ..add('Open camera', const Duration(milliseconds: 800))
-  ..add('Liveness (blinkTwice)', const Duration(milliseconds: 2100),
+  ..add('Liveness (turnLeft)', const Duration(milliseconds: 2100),
       person: true)
   ..add('Photo → face numbers', const Duration(milliseconds: 1500))
   ..add('Decode JPEG', const Duration(milliseconds: 900), detail: true)

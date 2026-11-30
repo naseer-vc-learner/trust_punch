@@ -38,6 +38,30 @@ class LiveFrame {
       );
 }
 
+/// How the current face stream is keeping up: frames the camera delivered,
+/// frames ML Kit actually checked (the rest arrived while it was busy and
+/// were dropped), and the time those checks took.
+class StreamStats {
+  final _since = Stopwatch()..start();
+  int arrived = 0;
+  int checked = 0;
+  Duration detecting = Duration.zero;
+
+  Duration get elapsed => _since.elapsed;
+
+  /// One line for the timings, e.g. "Frames 18 of 31 checked (14/s),
+  /// detect 41 ms each".
+  String describe() {
+    final seconds = elapsed.inMicroseconds / 1e6;
+    final perSecond = seconds > 0 ? (checked / seconds).round() : 0;
+    final each = checked > 0
+        ? (detecting.inMicroseconds / checked / 1000).round()
+        : 0;
+    return 'Frames $checked of $arrived checked ($perSecond/s), '
+        'detect $each ms each';
+  }
+}
+
 /// Owns the front camera and the ML Kit face detector.
 ///
 /// There is deliberately no gallery picker anywhere in this app: every frame
@@ -46,6 +70,9 @@ class FaceCaptureService {
   CameraController? _controller;
   FaceDetector? _detector;
   bool _streaming = false;
+
+  /// Counts for the stream started last; replaced by each new stream.
+  StreamStats? streamStats;
 
   CameraController? get controller => _controller;
   bool get isReady => _controller?.value.isInitialized ?? false;
@@ -85,7 +112,8 @@ class FaceCaptureService {
 
     _detector = FaceDetector(
       options: FaceDetectorOptions(
-        enableClassification: true, // eye-open probabilities, for blinks
+        // Eye-open probabilities: the frame picker skips shut-eyed frames.
+        enableClassification: true,
         enableTracking: true,
         performanceMode: FaceDetectorMode.fast,
         minFaceSize: 0.2,
@@ -104,17 +132,22 @@ class FaceCaptureService {
     final detector = _detector;
     if (controller == null || detector == null || _streaming) return;
     _streaming = true;
+    final stats = streamStats = StreamStats();
 
     var busy = false;
     await controller.startImageStream((image) async {
-      // Drop frames rather than queue them: a backlog would report a blink
+      stats.arrived++;
+      // Drop frames rather than queue them: a backlog would report a turn
       // seconds after it happened.
       if (busy || !_streaming) return;
       busy = true;
       try {
         final input = _toInputImage(image, controller.description);
         if (input != null) {
+          final detecting = Stopwatch()..start();
           final faces = await detector.processImage(input);
+          stats.checked++;
+          stats.detecting += detecting.elapsed;
           final plane = image.planes.first;
           onFrame(
             faces,
