@@ -11,8 +11,10 @@ import 'calendar_screen.dart';
 import 'leave_screen.dart';
 import 'shared_widgets.dart';
 
-/// One person's own phone: one big button that already knows what the next
-/// action is, their own day, their own calendar and their own leave.
+/// One person's own phone: big buttons that already say what each will do
+/// (the phone knows its owner's status), their own day, their own calendar
+/// and their own leave. The choice is made before the scan, so the face
+/// check never stops to ask.
 ///
 /// The face check is 1:1 against the phone's owner, which the supervisor
 /// sets in the supervisor screens.
@@ -72,14 +74,15 @@ class WorkerHome extends StatelessWidget {
                 ),
               )
             else ...[
-              _NextActionButton(
+              _PunchButtons(
                 status: store.statusOf(me.id),
                 lang: lang,
-                onPressed: () => runPunch(
+                onPressed: (button) => runPunch(
                   context,
                   store: store,
                   recognizer: recognizer,
                   speech: speech,
+                  button: button,
                   restrictTo: me,
                   // A personal phone: remind its owner at shift end.
                   remindAtShiftEnd: true,
@@ -149,10 +152,10 @@ class WorkerHome extends StatelessWidget {
   }
 }
 
-/// Green to start, red to finish, orange to come back from a break: with one
-/// known person the phone can say what the next action is before looking.
-class _NextActionButton extends StatelessWidget {
-  const _NextActionButton({
+/// What the owner can do next, each as its own big button: green to start,
+/// red to finish, orange for a break. Off the clock there is only start.
+class _PunchButtons extends StatelessWidget {
+  const _PunchButtons({
     required this.status,
     required this.lang,
     required this.onPressed,
@@ -160,32 +163,43 @@ class _NextActionButton extends StatelessWidget {
 
   final WorkerStatus status;
   final String lang;
-  final VoidCallback onPressed;
+  final ValueChanged<PunchButton> onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final (color, icon, label) = switch (status) {
-      WorkerStatus.off => (
-          const Color(0xFF2E7D32),
-          Icons.login,
-          t(lang, T.startWorkBig)
-        ),
-      WorkerStatus.working => (
-          const Color(0xFFC62828),
-          Icons.logout,
-          t(lang, T.finishWorkBig)
-        ),
-      WorkerStatus.onBreak => (
-          const Color(0xFFEF6C00),
-          Icons.work_outline,
-          t(lang, T.endBreak)
-        ),
-    };
-    return BigActionButton(
-      color: color,
-      icon: icon,
-      label: label,
-      onPressed: onPressed,
+    Widget start() => BigActionButton(
+          color: const Color(0xFF2E7D32),
+          icon: Icons.login,
+          label: t(lang, T.startWorkBig),
+          onPressed: () => onPressed(PunchButton.inOut),
+        );
+    Widget finish() => BigActionButton(
+          color: const Color(0xFFC62828),
+          icon: Icons.logout,
+          label: t(lang, T.finishWorkBig),
+          onPressed: () => onPressed(PunchButton.inOut),
+        );
+    Widget breakButton(T label, IconData icon) => BigActionButton(
+          color: const Color(0xFFEF6C00),
+          icon: icon,
+          label: t(lang, label),
+          onPressed: () => onPressed(PunchButton.breakToggle),
+        );
+    return Column(
+      children: switch (status) {
+        WorkerStatus.off => [start()],
+        WorkerStatus.working => [
+            finish(),
+            const SizedBox(height: 12),
+            breakButton(T.takeBreak, Icons.free_breakfast),
+          ],
+        // Back from the break first: that is the usual next step.
+        WorkerStatus.onBreak => [
+            breakButton(T.endBreak, Icons.work_outline),
+            const SizedBox(height: 12),
+            finish(),
+          ],
+      },
     );
   }
 }

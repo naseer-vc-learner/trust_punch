@@ -48,6 +48,26 @@ class PunchPlan {
 
   final List<PunchType> actions;
 
+  /// Whether [type] is legal now. Besides [actions], a worker on a break may
+  /// finish straight from it (the day rules allow a break closed by a
+  /// check-out).
+  bool allows(PunchType type) =>
+      actions.contains(type) ||
+      (type == PunchType.checkOut && actions.contains(PunchType.breakEnd));
+
+  /// The punch [button] stands for under this plan, or null when it stands
+  /// for nothing (a break before checking in).
+  PunchType? resolve(PunchButton button) => switch (button) {
+        PunchButton.inOut => actions.contains(PunchType.checkIn)
+            ? PunchType.checkIn
+            : PunchType.checkOut,
+        PunchButton.breakToggle => actions.contains(PunchType.breakStart)
+            ? PunchType.breakStart
+            : actions.contains(PunchType.breakEnd)
+                ? PunchType.breakEnd
+                : null,
+      };
+
   /// A check-out the app adds before the worker's own punch: it closes a
   /// session left open at another location, or on an earlier day.
   final Punch? autoClose;
