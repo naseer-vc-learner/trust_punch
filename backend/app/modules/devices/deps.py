@@ -1,22 +1,20 @@
-"""FastAPI dependencies other modules may use: who is calling."""
+"""FastAPI dependencies other modules may use: which device is calling."""
 
-import sqlite3
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException
+from sqlalchemy import RowMapping
 
 from app.core.access import mark
-from app.core.db import get_db
+from app.core.db import Conn
 
 from . import service
 
-Db = Annotated[sqlite3.Connection, Depends(get_db)]
 
-
-def current_device(db: Db, authorization: Annotated[str | None, Header()] = None) -> sqlite3.Row:
+def current_device(conn: Conn, authorization: Annotated[str | None, Header()] = None) -> RowMapping:
     """The paired, unblocked device making this request."""
     try:
-        return service.authenticate(db, authorization)
+        return service.authenticate(conn, authorization)
     except service.NotPaired:
         raise HTTPException(401, "Not paired", headers={"WWW-Authenticate": "Bearer"}) from None
     except service.Blocked:
@@ -26,4 +24,4 @@ def current_device(db: Db, authorization: Annotated[str | None, Header()] = None
 # A paired, unblocked device (see app/core/access.py).
 mark(current_device, "device")
 
-Device = Annotated[sqlite3.Row, Depends(current_device)]
+Device = Annotated[RowMapping, Depends(current_device)]

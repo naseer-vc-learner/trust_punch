@@ -433,9 +433,9 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | GET | `/v1/me/sessions` · DELETE `/v1/me/sessions/{id}` | Where I'm signed in (one entry per sign-in, `id` = sign-in), sign one out | session | D-5 |
 | POST | `/devices/pair` → `/v1/devices/pair` | Pairing code → device token | public, rate-limited | Built → D-2 |
 | GET | `/devices/me` → `/v1/devices/me` | This device | device token | Built → D-2 |
-| POST | `/v1/pair-codes` | Make a one-time pairing code (replaces the CLI) | `kiosks.manage` / `devices.block` | D-6 |
-| GET | `/v1/devices` | Devices in scope | `devices.block` | D-6 |
-| POST | `/v1/devices/{id}/block` · `/unblock` | Stop a lost phone | `devices.block` | D-6 |
+| POST | `/v1/pair-codes` | Make a one-time pairing code (replaces the CLI) | `kiosks.manage` | Built → D-6 |
+| GET | `/v1/devices` | Devices in scope | `devices.block` | Built → D-6 |
+| POST | `/v1/devices/{id}/block` · `/unblock` | Stop a lost phone | `devices.block` | Built → D-6 |
 | POST | `/v1/devices/{id}/bind` | Bind a phone to one user (1:1) | `users.update` | D-9 |
 | POST | `/v1/auth/otp/request` · `/verify` | SMS / email OTP login | public | V1 |
 | GET | `/v1/auth/sso/{provider}/start` · `/callback` | OIDC / SAML | public | V1 |
@@ -444,12 +444,12 @@ A person can hold several role assignments, each with its own scope. Example: a 
 
 | Method | Path | Purpose | Permission | Phase |
 |---|---|---|---|---|
-| GET / PATCH | `/v1/tenant` | Company settings, timezone, locale, feature flags | `tenant.read` / `tenant.update` | D-6 |
-| CRUD | `/v1/regions` | Regions | `sites.create` (write) / `sites.read` | D-6 |
-| CRUD | `/v1/sites` | Sites (timezone, address) | `sites.*` | D-6 |
-| CRUD | `/v1/sites/{id}/geofences` | Circle (centre, radius, max GPS accuracy) per site / zone | `geofences.manage` | D-6 |
-| CRUD | `/v1/teams` · `/v1/departments` | Teams, departments | `users.create` | D-6 |
-| CRUD | `/v1/projects` · `/v1/projects/{id}/jobs` | Projects and their jobs (activities, cost codes, QR value) | `jobs.manage` | D-6 |
+| GET / PATCH | `/v1/tenant` | Company settings, timezone, locale, feature flags | `tenant.read` / `tenant.update` | Built → D-6 |
+| CRUD | `/v1/regions` | Regions | `sites.create` (write) / `sites.read` | Built → D-6 |
+| CRUD | `/v1/sites` | Sites (timezone, address) | `sites.*` | Built → D-6 |
+| CRUD | `/v1/sites/{id}/geofences` | Circle (centre, radius, max GPS accuracy) per site / zone | `geofences.manage` | Built → D-6 |
+| CRUD | `/v1/teams` · `/v1/departments` | Teams, departments | `users.create` | Built → D-6 |
+| CRUD | `/v1/projects` · `/v1/projects/{id}/jobs` | Projects and their jobs (activities, cost codes, QR value) | `jobs.manage` | Built → D-6 |
 | CRUD | `/v1/users` | Sign-in accounts | `users.*` | D-7 |
 | POST / DELETE | `/v1/users/{id}/roles` | Assign / remove a role with its scope | `roles.assign` | D-7 |
 | CRUD | `/v1/employees` | Employee records (code, name, type, agency, team, sites) | `users.*` | D-7 |
@@ -1199,9 +1199,9 @@ git switch main && git pull --ff-only
 - **CLI:** `create-admin` now grants `admin_l1`; `grant-role` (operator, no rank rule) and `roles <username>`.
 - **Tests:** 1093 in total, including all 488 matrix cells checked against four objects each (inside scope, elsewhere, own record, other tenant), the role HTTP rules, and the route-access walk.
 - **Limits until Day 6/7:**
-  - Region, site and team ids are not checked against real org records yet.
-  - A region grant doesn't yet reach the sites inside it.
-  - People don't have sites or teams yet, so managers reach users only tenant-wide.
+  - ~~Region, site and team ids are not checked against real org records yet.~~ Fixed on Day 6.
+  - ~~A region grant doesn't yet reach the sites inside it.~~ Fixed on Day 6.
+  - People don't have sites or teams yet, so managers reach users only tenant-wide (Day 7).
 
 **Commands**
 
@@ -1256,7 +1256,7 @@ git switch main && git pull --ff-only
   - Honest limit: it exposes edits, removals and truncation. Someone who can write the database and rewrites the whole chain *and* the head leaves no trace, so copy `app.cli audit-head` somewhere they can't reach.
   - Events so far: sign-ins and failures (with reason), two-factor enrolment/use/lockout, refresh-token reuse, sign-out, password changes, account creation/disable, role grants/removals, session revocation.
 - **Sessions:** `GET /v1/me/sessions` (one entry per sign-in: where, when, whether it passed a code) and `DELETE /v1/me/sessions/{id}`. Someone else's sign-in looks like it doesn't exist.
-- **Reading the log:** `GET /v1/audit-events` (newest first, `limit`, `cursor`, `action`, `actorUserId`, `objectId`). Until events carry a site (Day 6) a site admin gets an empty list.
+- **Reading the log:** `GET /v1/audit-events` (newest first, `limit`, `cursor`, `action`, `actorUserId`, `objectId`). Until events carry a site a site admin gets an empty list; since Day 6 they do (see Day 6).
 - **Operator commands:** `mfa-setup <user>` (enrol at the terminal; recorded as the operator's action), `mfa-reset <user>` (lost phone *and* recovery codes; signs them out everywhere), `audit-verify`, `audit-head`.
 - **New dependencies:** `pyotp==2.12.2`, `cryptography==50.0.2`.
 - **Tests:** 1186 (93 new). I also broke the code on purpose in 9 ways (no replay protection, password resetting the lockout, no step-up, no limited session, challenge reuse, unchecked hashes, unchecked head, secrets allowed in the log, revoking anyone's session) and every one is caught.
@@ -1333,30 +1333,74 @@ Then start Day 6: `git switch -c day-06-org`.
 
 ### Day 6 — Org: tenant, regions, sites, geofences, teams, projects, jobs
 
-**Build**
-- CRUD with scope checks for the tenant, regions, sites, geofences, teams, departments, projects and jobs.
-- **Geofences:**
-  - Radius 20–1000 m.
-  - `max_accuracy_m` defaults to 30 (as in the app).
-  - Coordinates range-checked.
-- `POST /v1/pair-codes`, `GET /v1/devices`, block / unblock (moves these from the CLI to the API).
-- Authz matrix rows for all of the above.
+**Built** (written and verified; you run the commands below):
+- **Company structure** (`app/modules/org/`): tenant settings, **regions, sites, geofences, teams, departments**. Hierarchy: company › region › site › team.
+  - `GET|PATCH /v1/tenant` (name, locale, time zone), `/v1/regions`, `/v1/sites`, `/v1/sites/{id}/geofences`, `/v1/teams`, `/v1/departments`: list, create, read, change, remove.
+  - **Geofences:** radius 20–1000 m; `max_accuracy_m` 5–100, default 30 (as in the app); latitude/longitude range-checked, NaN and Infinity refused.
+  - **Sites and projects are archived, never deleted**, so history keeps pointing at something. Regions and teams can be deleted only when nothing uses them (no role granted there).
+  - **Who can do what is by scope**: a site admin lists, reads and changes only their site; a region admin everything in their region; company-wide actions (new region, new department, a site with no region, moving a site out of its region) need a company-wide role. Out of scope looks like "not found" (404); no permission is 403.
+  - **Reading follows team membership, writing does not**: a team manager can read their team's site, geofences and projects, but not change them.
+  - Names and codes are tidied (whitespace, case) and checked on the way in (`core/schemas.py`); a stale edit is refused with `409 version_conflict` when the caller sends the `version` they read.
+- **Projects and jobs** (`app/modules/jobs/`): a project can run at several sites (or none = company-wide); jobs inside it have a code, optional cost code and a **QR value** (`TPJ-` + 12 characters) that is unique and never changes. Project and job codes are unique company-wide and fixed once made. `/v1/projects`, `/v1/projects/{id}/sites`, `/v1/projects/{id}/jobs`.
+- **Devices through the API** (`app/modules/devices/`): `POST /v1/pair-codes` (optionally for a site), `GET /v1/devices` (only those in your scope), `POST /v1/devices/{id}/block` and `/unblock`. The code is shown once and **never written to the audit log**. A device paired with a site code is tied to that site. The unversioned `/devices/pair` the app uses today still works. The CLI got `pair-code --site-id`.
+- **Roles now check real places:** granting a role at a site, region or team that doesn't exist is refused; a region role reaches the sites inside the region (this was the Day-4 gap).
+- **Audit events carry a site**, so a site admin can read events for their own site (`GET /v1/audit-events`); region admins see events for sites in their region. `site_id` is part of an event's hash **only when set**, so every event written before today keeps its hash and the chain still verifies (tested on a Day-5 database).
+- **Lists** are paged by a keyset cursor (`limit` up to 200, `nextCursor`), not offsets, so rows aren't skipped or repeated while others are added.
+- **Database (migration 0006):** the old `sites` table (places phones reported, used by the punch checks) is renamed `reported_sites`; Day 11 retires it. New tables: regions, sites, geofences, teams, departments, projects, project_sites, jobs; new columns on tenants, devices, pair_codes, audit_events. Forward-only, like the others.
+- **Dependency:** `tzdata==2026.6` (time-zone names are checked against it; the lock files already include it).
+- **Tests:** 1358 (172 new): org 61, tenant 5, jobs 25, device admin 29, migration and hash compatibility 6, cursors and field types 43, route gating 2, plus the updated older tests. I also broke the code on purpose in 6 ways (a manager changing a device without permission, no version check, a site admin seeing every site, another company's device reachable, an archived project taking jobs, a pair code not logged at its site) and every one is caught. One of them was first missed (the route's own tenant check hid a missing check in the service); a test now covers the service directly.
+- **Checked end to end:** the phone's real-server test passes against this server; the OpenAPI file and both lock files match what CI regenerates.
+
+**Honest limits**
+- Geofences are circles only; nothing checks a punch against them yet (Day 11, when punches take the roster from the server).
+- People don't belong to sites or teams yet (Day 7), so a team's manager still reads users company-wide only.
+- The old `reported_sites` table stays until Day 11.
+- No `Idempotency-Key` on the new `POST`s yet: a repeated create returns `409` (duplicate name or code) rather than the first answer.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-06-org
-cd backend && .venv/bin/alembic revision --autogenerate -m "0006 org structure" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
+cd ~/Developer/work/trust_punch/backend
+git branch --show-current                                      # expect: day-06-org
+.venv/bin/pip-sync requirements-dev.txt                        # lock files already updated (tzdata)
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1358 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day06 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0006 (head)
+.venv/bin/python -m app.cli audit-verify                       # the Day-5 chain must still verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
 ```
 
-**Conclusion:** the company structure lives on the server, editable only within each role's scope.
+**Conclusion:**
+- The company's structure lives on the server, and each role can read and change only its own part.
+- Phones are paired and blocked through the API, for a site, with the code never logged.
+- Admins at a site see the audit trail of their site, and the chain from before today still verifies.
 
 ```bash
-git add backend/app/modules/tenancy backend/app/modules/org backend/app/modules/devices backend/migrations/versions backend/tests docs/openapi.json
-git commit -m "feat(org): tenant, regions, sites with geofences, teams, projects and jobs; device admin API"
-git push -u origin day-06-org && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git add backend/app backend/migrations backend/tests backend/README.md backend/requirements.in \
+        backend/requirements.txt backend/requirements-dev.txt docs/openapi.json \
+        docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(org): tenant, regions, sites with geofences, teams, departments, projects and jobs; device admin API; site-scoped audit events" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-06-org
+gh pr create --fill --base main
+gh pr checks --watch
 ```
+
+**Then, once all checks are green:**
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Only after it says MERGED: `git switch -c day-07-employees`.
+
+---
 
 ### Day 7 — Employees, users, role assignment, contractor agencies
 

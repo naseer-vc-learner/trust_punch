@@ -12,7 +12,7 @@ from app.core.db import engine
 from app.main import app
 from app.modules.roles import service as roles
 from app.rbac.permissions import MATRIX, MFA_REQUIRED_ROLES
-from tests.helpers import PASSWORD, enroll, make_user, sign_in
+from tests.helpers import PASSWORD, enroll, make_site, make_team, make_user, sign_in
 
 client = TestClient(app)
 
@@ -47,10 +47,15 @@ def _grant(as_user: str, user_id: str, role: str, scope_type: str, scope_id: str
 
 @pytest.fixture
 def org():
-    """admin (Admin L1), bob (Admin L3 at site s1), carol and dave (no roles yet)."""
+    """Two sites (s1, s2) with a team at s1 (m1); admin (Admin L1), bob (Admin L3
+    at s1), carol and dave (no roles yet)."""
+    s1, s2 = make_site("Site One"), make_site("Site Two")
     return {
+        "s1": s1,
+        "s2": s2,
+        "m1": make_team("Team One", s1),
         "admin": _user("admin", ("admin_l1", "tenant", None)),
-        "bob": _user("bob", ("admin_l3", "site", "s1")),
+        "bob": _user("bob", ("admin_l3", "site", s1)),
         "carol": _user("carol"),
         "dave": _user("dave", ("staff", "tenant", None)),
     }
@@ -84,10 +89,14 @@ class TestMe:
 
 class TestGranting:
     def test_admin_grants_a_site_role(self, org):
-        r = _grant("admin", org["carol"], "manager_l2", "site", "s1")
+        r = _grant("admin", org["carol"], "manager_l2", "site", org["s1"])
         assert r.status_code == 201, r.text
         body = r.json()
-        assert (body["role"], body["scopeType"], body["scopeId"]) == ("manager_l2", "site", "s1")
+        assert (body["role"], body["scopeType"], body["scopeId"]) == (
+            "manager_l2",
+            "site",
+            org["s1"],
+        )
         assert body["grantedBy"] == org["admin"]
         listed = client.get(f"/v1/users/{org['carol']}/roles", headers=_token("admin")).json()
         assert [a["id"] for a in listed] == [body["id"]]
@@ -98,16 +107,16 @@ class TestGranting:
         assert first == second
 
     def test_site_admin_grants_below_own_rank_inside_own_site(self, org):
-        assert _grant("bob", org["carol"], "manager_l2", "site", "s1").status_code == 201
+        assert _grant("bob", org["carol"], "manager_l2", "site", org["s1"]).status_code == 201
 
     def test_no_equal_or_higher_rank(self, org):
-        r = _grant("bob", org["carol"], "admin_l3", "site", "s1")
+        r = _grant("bob", org["carol"], "admin_l3", "site", org["s1"])
         assert r.status_code == 403
         assert "below your own" in r.json()["detail"]
         assert _grant("bob", org["carol"], "admin_l1", "tenant").status_code == 403
 
     def test_not_outside_own_scope(self, org):
-        r = _grant("bob", org["carol"], "manager_l2", "site", "s2")
+        r = _grant("bob", org["carol"], "manager_l2", "site", org["s2"])
         assert r.status_code == 403
         assert "outside" in r.json()["detail"]
 
@@ -130,6 +139,7 @@ class TestGranting:
         ],
     )
     def test_invalid_grants_are_422(self, org, role, scope_type, scope_id):
+        scope_id = org["s1"] if scope_id == "s1" else scope_id
         assert _grant("admin", org["carol"], role, scope_type, scope_id).status_code == 422
 
     def test_unknown_user_is_404(self, org):
@@ -138,7 +148,7 @@ class TestGranting:
 
 class TestRemoving:
     def test_admin_removes_a_role(self, org):
-        assignment = _grant("admin", org["carol"], "manager_l2", "site", "s1").json()["id"]
+        assignment = _grant("admin", org["carol"], "manager_l2", "site", org["s1"]).json()["id"]
         r = client.delete(f"/v1/users/{org['carol']}/roles/{assignment}", headers=_token("admin"))
         assert r.status_code == 204
         assert client.get(f"/v1/users/{org['carol']}/roles", headers=_token("admin")).json() == []
@@ -208,13 +218,21 @@ class TestCommands:
         from app import cli
 
         _user("frank")
+        team = make_team("Crew", make_site("Gate A"))
         assert (
             cli.main(
-                ["grant-role", "frank", "supervisor", "--scope-type", "team", "--scope-id", "m1"]
+                ["grant-role", "frank", "supervisor", "--scope-type", "team", "--scope-id", team]
             )
             == 0
         )
         assert cli.main(["roles", "frank"]) == 0
         out = capsys.readouterr().out
-        assert "supervisor" in out and "m1" in out
+        assert "supervisor" in out and team in out
+        # A team that doesn't exist is refused, even for the operator.
+        assert (
+            cli.main(
+                ["grant-role", "frank", "supervisor", "--scope-type", "team", "--scope-id", "nope"]
+            )
+            == 1
+        )
         assert cli.main(["grant-role", "frank", "supervisor"]) == 1  # needs a team

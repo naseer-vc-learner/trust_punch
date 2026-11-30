@@ -20,6 +20,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .domain import DomainError
+
 PROBLEM_JSON = "application/problem+json"
 
 log = logging.getLogger("trustpunch.errors")
@@ -71,6 +73,12 @@ def _api_error(request: Request, exc: Exception) -> JSONResponse:
     return problem(exc.status, exc.detail, request, headers=exc.headers, code=exc.code)
 
 
+def _domain_error(request: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, DomainError):
+        return _unexpected(request, exc)
+    return problem(exc.status, exc.detail, request, code=exc.code)
+
+
 def _http_error(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, StarletteHTTPException):
         return _unexpected(request, exc)
@@ -99,6 +107,7 @@ def _unexpected(request: Request, exc: Exception) -> JSONResponse:
 
 def install(app: FastAPI) -> None:
     app.add_exception_handler(ApiError, _api_error)
+    app.add_exception_handler(DomainError, _domain_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(Exception, _unexpected)

@@ -4,7 +4,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Query
 
-from app.modules.devices.deps import Db, Device
+from app.core.db import Db
+from app.modules.devices.deps import Device
 
 from . import service
 from .schemas import OpenSession, PunchBatch, UploadResult
