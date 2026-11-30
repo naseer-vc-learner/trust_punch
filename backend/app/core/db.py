@@ -134,3 +134,7 @@ def get_conn() -> Iterator[Connection]:
 
 
 Conn = Annotated[Connection, Depends(get_conn)]
+
+# The older raw-SQL connection, still used by the punch upload until it is
+# rebuilt on the roster (plan, Day 11). New code uses Conn.
+Db = Annotated[sqlite3.Connection, Depends(get_db)]

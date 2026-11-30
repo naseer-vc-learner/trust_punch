@@ -20,7 +20,9 @@ def punch_identity(conn: sqlite3.Connection, punch_id: str) -> sqlite3.Row | Non
 
 
 def site(conn: sqlite3.Connection, site_id: str) -> sqlite3.Row | None:
-    return conn.execute("SELECT lat, lng FROM sites WHERE site_id = ?", (site_id,)).fetchone()
+    return conn.execute(
+        "SELECT lat, lng FROM reported_sites WHERE site_id = ?", (site_id,)
+    ).fetchone()
 
 
 def insert_site(
@@ -33,7 +35,7 @@ def insert_site(
     device_id: str,
 ) -> None:
     conn.execute(
-        "INSERT INTO sites (site_id, name, lat, lng, first_seen_at, first_device)"
+        "INSERT INTO reported_sites (site_id, name, lat, lng, first_seen_at, first_device)"
         " VALUES (?, ?, ?, ?, ?, ?)",
         (site_id, name, lat, lng, seen_at, device_id),
     )

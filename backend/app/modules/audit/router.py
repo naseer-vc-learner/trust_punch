@@ -3,9 +3,11 @@
     GET /v1/audit-events          newest first, filterable, paged by cursor
     GET /v1/audit-events/verify   recompute the whole chain and report
 
-Who may read: `audit.read`. Until events carry a site (Day 6) only people
-whose permission covers the whole company see anything; a site admin gets an
-empty list rather than other sites' events.
+Who may read: `audit.read`. Company-wide roles see every event; roles that
+cover only some sites or regions see just the events about those sites (an
+event is about a site when it is a change at that site, such as a role
+granted there or a zone edited). Only company-wide auditors can verify the
+chain, because that reads every event.
 """
 
 import json
@@ -16,6 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy import RowMapping
 
 from app.core.db import Conn
+from app.modules.org import service as org
 from app.modules.roles.deps import Access, require
 
 from . import service
@@ -31,6 +34,7 @@ class AuditEvent(BaseModel):
     action: str
     objectType: str | None
     objectId: str | None
+    siteId: str | None
     ip: str | None
     userAgent: str | None
     requestId: str | None
@@ -62,6 +66,7 @@ def _event(r: RowMapping) -> AuditEvent:
         action=r["action"],
         objectType=r["object_type"],
         objectId=r["object_id"],
+        siteId=r["site_id"],
         ip=r["ip"],
         userAgent=r["user_agent"],
         requestId=r["request_id"],
@@ -81,8 +86,13 @@ def list_events(
     actorUserId: Annotated[str | None, Query(max_length=64)] = None,
     objectId: Annotated[str | None, Query(max_length=64)] = None,
 ) -> AuditPage:
-    if not access.reach.tenant:
-        return AuditPage(items=[], nextCursor=None)
+    reach = access.reach
+    site_ids: frozenset[str] | None = None  # None: every event
+    if not reach.tenant:
+        tenant_id = access.principal.tenant_id
+        site_ids = frozenset(reach.sites) | frozenset(
+            org.site_ids_in_regions(conn, tenant_id, reach.regions)
+        )
     page = service.list_events(
         conn,
         access.principal.tenant_id,
@@ -91,6 +101,7 @@ def list_events(
         action_prefix=action,
         actor_user_id=actorUserId,
         object_id=objectId,
+        site_ids=site_ids,
     )
     return AuditPage(items=[_event(r) for r in page.items], nextCursor=page.next_cursor)
 

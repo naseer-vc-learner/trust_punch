@@ -18,6 +18,7 @@ from tests.helpers import (
     code_now,
     enroll,
     login_body,
+    make_site,
     make_user,
     sign_in,
     wrong_code,
@@ -333,13 +334,14 @@ class TestStepUp:
 
     def test_people_without_two_factor_are_not_asked(self, clock):
         # An Admin L3 may skip two-factor, so there is nothing to step up to.
-        make_user("bob", ("admin_l3", "site", "s1"))
+        site = make_site("Site One")
+        make_user("bob", ("admin_l3", "site", site))
         carol = make_user("carol")
         h = sign_in(client, clock, "bob")
         r = client.post(
             f"/v1/users/{carol}/roles",
             headers=h,
-            json={"role": "manager_l2", "scopeType": "site", "scopeId": "s1"},
+            json={"role": "manager_l2", "scopeType": "site", "scopeId": site},
         )
         assert r.status_code == 201, r.text
 

@@ -1,6 +1,6 @@
 """Operator commands, run on the server's own machine.
 
-    .venv/bin/python -m app.cli pair-code          # a code to pair one phone
+    .venv/bin/python -m app.cli pair-code [--site-id <id>]   # a code to pair one phone
     .venv/bin/python -m app.cli devices            # paired phones
     .venv/bin/python -m app.cli block <device-id>  # stop a phone uploading
     .venv/bin/python -m app.cli unblock <device-id>
@@ -27,8 +27,10 @@ import getpass
 import sys
 from datetime import date, datetime, timedelta
 
+from app.core.actor import OPERATOR
 from app.core.config import DEFAULT_TENANT_ID
 from app.core.db import connect, engine, migrate
+from app.core.domain import Invalid, NotFound
 from app.modules.attendance import service as attendance
 from app.modules.audit import service as audit
 from app.modules.auth import service as auth
@@ -74,6 +76,46 @@ def _grant_role(username: str, role: str, scope_type: str, scope_id: str | None)
             print(f"Not granted: {e}", file=sys.stderr)
             return 1
     print(f"{user['username']} now holds {role} ({scope_type}{' ' + scope_id if scope_id else ''})")
+    return 0
+
+
+def _pair_code(site_id: str | None) -> int:
+    with engine().connect() as conn:
+        try:
+            code, _ = devices.new_pair_code(conn, DEFAULT_TENANT_ID, OPERATOR, site_id=site_id)
+        except Invalid as e:
+            print(f"Not made: {e.detail}", file=sys.stderr)
+            return 1
+    minutes = int(devices.CODE_LIFETIME.total_seconds() // 60)
+    print(f"Pairing code: {code}  (works once, for {minutes} minutes)")
+    return 0
+
+
+def _list_devices() -> int:
+    with engine().connect() as conn:
+        rows, _ = devices.list_devices(
+            conn, DEFAULT_TENANT_ID, site_ids=None, limit=200, cursor=None
+        )
+    if not rows:
+        print("No phones paired yet.")
+    for r in rows:
+        state = "BLOCKED" if r["blocked"] else "ok"
+        site = f"  site {r['site_id']}" if r["site_id"] else ""
+        print(
+            f"{r['id']}  {r['name']} ({r['platform']})  {state}{site}"
+            f"  last seen {r['last_seen_at'] or 'never'}"
+        )
+    return 0
+
+
+def _block(device_id: str, blocked: bool) -> int:
+    with engine().connect() as conn:
+        try:
+            devices.set_blocked(conn, DEFAULT_TENANT_ID, OPERATOR, device_id, blocked)
+        except NotFound:
+            print("No such device")
+            return 1
+    print("blocked" if blocked else "unblocked")
     return 0
 
 
@@ -170,7 +212,8 @@ def _set_disabled(username: str, disabled: bool) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("pair-code")
+    pair = sub.add_parser("pair-code")
+    pair.add_argument("--site-id", help="pair the phone for this site")
     sub.add_parser("devices")
     sub.add_parser("migrate")
     for name in ("block", "unblock"):
@@ -209,6 +252,12 @@ def main(argv: list[str] | None = None) -> int:
         return _mfa_setup(args.username)
     if args.command == "mfa-reset":
         return _mfa_reset(args.username)
+    if args.command == "pair-code":
+        return _pair_code(args.site_id)
+    if args.command == "devices":
+        return _list_devices()
+    if args.command in ("block", "unblock"):
+        return _block(args.device_id, args.command == "block")
     if args.command == "audit-verify":
         return _audit_verify()
     if args.command == "audit-head":
@@ -216,25 +265,7 @@ def main(argv: list[str] | None = None) -> int:
 
     conn = connect()
     try:
-        if args.command == "pair-code":
-            code = devices.new_pair_code(conn)
-            minutes = int(devices.CODE_LIFETIME.total_seconds() // 60)
-            print(f"Pairing code: {code}  (works once, for {minutes} minutes)")
-        elif args.command == "devices":
-            rows = devices.list_devices(conn)
-            if not rows:
-                print("No phones paired yet.")
-            for r in rows:
-                state = "BLOCKED" if r["blocked"] else "ok"
-                print(
-                    f"{r['id']}  {r['name']} ({r['platform']})  {state}"
-                    f"  last seen {r['last_seen_at'] or 'never'}"
-                )
-        elif args.command in ("block", "unblock"):
-            changed = devices.set_blocked(conn, args.device_id, args.command == "block")
-            print(f"{args.command}ed" if changed else "No such device")
-            return 0 if changed else 1
-        elif args.command == "report":
+        if args.command == "report":
             rows = attendance.report_day(conn, args.day)
             if not rows:
                 print(f"No punches for {args.day}.")

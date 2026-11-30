@@ -17,6 +17,7 @@ off the machine on a schedule).
 
 import hashlib
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -72,6 +73,10 @@ def _detail_json(detail: dict[str, Any] | None) -> str:
 
 def compute_hash(prev_hash: str, fields: dict[str, Any]) -> str:
     body = {name: fields[name] for name in _HASHED_FIELDS}
+    # Added later (migration 0006): hashed only when set, so every event written
+    # before it existed keeps the hash it was written with.
+    if fields.get("site_id") is not None:
+        body["site_id"] = fields["site_id"]
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(f"{prev_hash}\n{canonical}".encode()).hexdigest()
 
@@ -85,6 +90,7 @@ def record(
     actor_label: str | None = None,
     object_type: str | None = None,
     object_id: str | None = None,
+    site_id: str | None = None,
     detail: dict[str, Any] | None = None,
 ) -> int:
     """Adds an event to the tenant's chain; returns its sequence number. No commit."""
@@ -104,6 +110,7 @@ def record(
         "action": action,
         "object_type": object_type,
         "object_id": object_id,
+        "site_id": site_id,
         "ip": info.ip,
         "user_agent": info.user_agent,
         "request_id": info.request_id,
@@ -130,6 +137,7 @@ def list_events(
     action_prefix: str | None = None,
     actor_user_id: str | None = None,
     object_id: str | None = None,
+    site_ids: Collection[str] | None = None,
 ) -> Page:
     rows = repo.list_events(
         conn,
@@ -139,6 +147,7 @@ def list_events(
         action_prefix=action_prefix,
         actor_user_id=actor_user_id,
         object_id=object_id,
+        site_ids=site_ids,
     )
     more = len(rows) > limit
     items = rows[:limit]
