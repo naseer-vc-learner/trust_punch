@@ -2,15 +2,12 @@ import 'dart:math';
 
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
-enum LivenessPrompt { blinkTwice, turnLeft, turnRight }
-
-extension LivenessPromptText on LivenessPrompt {
-  String get instruction => switch (this) {
-        LivenessPrompt.blinkTwice => 'Blink twice',
-        LivenessPrompt.turnLeft => 'Slowly turn your head left',
-        LivenessPrompt.turnRight => 'Slowly turn your head right',
-      };
-}
+/// The challenge a worker is given, picked at random each time.
+///
+/// Head turns only. "Blink twice" was dropped: it was the slowest and least
+/// predictable challenge measured (0.4–3.9 s against about 0.8–2 s for a
+/// turn), and the weaker one, since a photo with the eyes cut out can blink.
+enum LivenessPrompt { turnLeft, turnRight }
 
 /// Turns a stream of ML Kit observations into a pass/fail liveness verdict.
 ///
@@ -23,19 +20,21 @@ class LivenessDetector {
 
   final LivenessPrompt prompt;
 
-  static const _closedThreshold = 0.25;
-  static const _openThreshold = 0.7;
-  static const _turnDegrees = 20.0;
-  static const _requiredFrames = 8;
+  /// How far the head must turn, in ML Kit's yaw degrees. Not lowered: at
+  /// 15° a turn would pass inside the range the face match still treats as
+  /// straight-on, and a tilted photo gets closer to passing.
+  static const turnDegrees = 20.0;
+
+  /// Frames seen before a pass is allowed, so one noisy reading can't pass.
+  static const requiredFrames = 8;
 
   int _frames = 0;
   bool _sawFace = false;
   double _maxYaw = 0;
   double _minYaw = 0;
-  int _blinks = 0;
-  bool _eyesClosed = false;
 
   bool get sawFace => _sawFace;
+  int get frames => _frames;
 
   /// Multiple faces means we cannot tell whose face is being measured, so
   /// those frames are dropped rather than averaged together.
@@ -45,44 +44,26 @@ class LivenessDetector {
       _sawFace = false;
       return;
     }
-
-    final face = faces.first;
     _sawFace = true;
 
-    final eyeOpen = face.leftEyeOpenProbability;
-    if (eyeOpen != null) {
-      // A blink is a closed->open transition, not merely a low reading: a
-      // half-lidded photo would otherwise register as blinking forever.
-      if (eyeOpen < _closedThreshold) {
-        _eyesClosed = true;
-      } else if (eyeOpen > _openThreshold && _eyesClosed) {
-        _eyesClosed = false;
-        _blinks++;
-      }
-    }
-
-    final yaw = face.headEulerAngleY;
+    final yaw = faces.first.headEulerAngleY;
     if (yaw != null) {
       if (yaw > _maxYaw) _maxYaw = yaw;
       if (yaw < _minYaw) _minYaw = yaw;
     }
   }
 
-  bool get isSatisfied {
-    if (_frames < _requiredFrames) return false;
-    return switch (prompt) {
-      LivenessPrompt.blinkTwice => _blinks >= 2,
-      LivenessPrompt.turnLeft => _minYaw <= -_turnDegrees,
-      LivenessPrompt.turnRight => _maxYaw >= _turnDegrees,
+  /// How far the asked-for turn has got, 0 to 1. Drives the bar on screen.
+  double get progress {
+    final turned = switch (prompt) {
+      LivenessPrompt.turnLeft => -_minYaw,
+      LivenessPrompt.turnRight => _maxYaw,
     };
+    return (turned / turnDegrees).clamp(0.0, 1.0);
   }
 
-  String get hint {
-    if (!_sawFace) return 'Hold your face inside the frame';
-    return switch (prompt) {
-      LivenessPrompt.blinkTwice => 'Blinks detected: $_blinks of 2',
-      LivenessPrompt.turnLeft => 'Keep turning left',
-      LivenessPrompt.turnRight => 'Keep turning right',
-    };
-  }
+  /// The head has turned far enough, whether or not enough frames are in.
+  bool get turnReached => progress >= 1;
+
+  bool get isSatisfied => _frames >= requiredFrames && turnReached;
 }
