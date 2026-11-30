@@ -48,3 +48,11 @@ def count_role(conn: Connection, tenant_id: str, role: str) -> int:
         .select_from(ra)
         .where(ra.c.tenant_id == tenant_id, ra.c.role == role)
     ).scalar_one()
+
+
+def count_at_scope(conn: Connection, scope_type: str, scope_id: str) -> int:
+    return conn.execute(
+        sa.select(sa.func.count())
+        .select_from(ra)
+        .where(ra.c.scope_type == scope_type, ra.c.scope_id == scope_id)
+    ).scalar_one()

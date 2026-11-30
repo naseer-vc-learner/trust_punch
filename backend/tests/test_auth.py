@@ -7,10 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import DEFAULT_TENANT_ID
-from app.core.db import connect, engine
+from app.core.db import engine
 from app.main import app
-from app.modules.devices.service import new_pair_code
 from app.modules.users import service as users
+from tests.helpers import pair_code
 
 client = TestClient(app)
 
@@ -197,9 +197,7 @@ class TestAccess:
     def test_device_tokens_and_user_tokens_do_not_mix(self):
         _user()
         access = _login().json()["accessToken"]
-        conn = connect()
-        code = new_pair_code(conn)
-        conn.close()
+        code = pair_code()
         device = client.post(
             "/v1/devices/pair", json={"code": code, "deviceName": "Gate", "platform": "ios"}
         ).json()["token"]

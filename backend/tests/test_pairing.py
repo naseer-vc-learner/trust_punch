@@ -2,18 +2,13 @@ from fastapi.testclient import TestClient
 
 from app.core.db import connect
 from app.main import app
+from tests.helpers import pair_code
 
 client = TestClient(app)
 
 
 def _code() -> str:
-    conn = connect()
-    try:
-        from app.modules.devices.service import new_pair_code
-
-        return new_pair_code(conn)
-    finally:
-        conn.close()
+    return pair_code()
 
 
 def _pair(code: str, name: str = "Gate phone"):

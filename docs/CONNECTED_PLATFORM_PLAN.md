@@ -418,20 +418,24 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | GET | `/health` | Liveness | public | Built |
 | GET | `/v1/health/ready` | Readiness (database, migrations) | public | D-2 |
 | GET | `/v1/meta/version` | Server version, minimum app version | public | D-2 |
-| POST | `/v1/auth/login` | Password login → tokens, or an MFA challenge | public, rate-limited | D-3 |
-| POST | `/v1/auth/mfa/verify` | TOTP code → tokens | challenge token | D-5 |
+| POST | `/v1/auth/login` | Password login → tokens, or an MFA challenge (`mfaRequired` + `mfaToken`) | public, rate-limited | D-3 (challenge D-5) |
+| POST | `/v1/auth/mfa/verify` | Challenge + app code or recovery code → tokens | challenge token | D-5 |
+| POST | `/v1/auth/mfa/step-up` | Confirm this session with a code (sensitive actions, valid 10 min) | session | D-5 |
 | POST | `/v1/auth/refresh` | Rotate refresh token | refresh token | D-3 |
 | POST | `/v1/auth/logout` | Revoke this session (or all with `?all=true`) | session | D-3 |
 | GET | `/v1/me` | Me, my role assignments, scopes, permission codes | session | D-4 |
 | PATCH | `/v1/me` | Own phone number / photo only | `users.update` (O) | D-7 |
 | POST | `/v1/me/password` | Change password (old password required) | session | D-3 |
-| POST / DELETE | `/v1/me/mfa/totp` | Enrol / remove TOTP | session (+MFA to remove) | D-5 |
-| GET | `/v1/me/sessions` · DELETE `/v1/me/sessions/{id}` | My sessions, sign one out | session | D-5 |
+| GET | `/v1/me/mfa` | Is two-factor on / required, recovery codes left | session | D-5 |
+| POST | `/v1/me/mfa/totp/setup` · `/confirm` | New secret for an authenticator app; a code turns it on and returns recovery codes (once) | session | D-5 |
+| POST | `/v1/me/mfa/totp/disable` | Password + code turns it off (refused for Admin L1/L2) | session | D-5 |
+| POST | `/v1/me/mfa/recovery-codes` | New recovery codes (needs an app code) | session | D-5 |
+| GET | `/v1/me/sessions` · DELETE `/v1/me/sessions/{id}` | Where I'm signed in (one entry per sign-in, `id` = sign-in), sign one out | session | D-5 |
 | POST | `/devices/pair` → `/v1/devices/pair` | Pairing code → device token | public, rate-limited | Built → D-2 |
 | GET | `/devices/me` → `/v1/devices/me` | This device | device token | Built → D-2 |
-| POST | `/v1/pair-codes` | Make a one-time pairing code (replaces the CLI) | `kiosks.manage` / `devices.block` | D-6 |
-| GET | `/v1/devices` | Devices in scope | `devices.block` | D-6 |
-| POST | `/v1/devices/{id}/block` · `/unblock` | Stop a lost phone | `devices.block` | D-6 |
+| POST | `/v1/pair-codes` | Make a one-time pairing code (replaces the CLI) | `kiosks.manage` | Built → D-6 |
+| GET | `/v1/devices` | Devices in scope | `devices.block` | Built → D-6 |
+| POST | `/v1/devices/{id}/block` · `/unblock` | Stop a lost phone | `devices.block` | Built → D-6 |
 | POST | `/v1/devices/{id}/bind` | Bind a phone to one user (1:1) | `users.update` | D-9 |
 | POST | `/v1/auth/otp/request` · `/verify` | SMS / email OTP login | public | V1 |
 | GET | `/v1/auth/sso/{provider}/start` · `/callback` | OIDC / SAML | public | V1 |
@@ -440,19 +444,19 @@ A person can hold several role assignments, each with its own scope. Example: a 
 
 | Method | Path | Purpose | Permission | Phase |
 |---|---|---|---|---|
-| GET / PATCH | `/v1/tenant` | Company settings, timezone, locale, feature flags | `tenant.read` / `tenant.update` | D-6 |
-| CRUD | `/v1/regions` | Regions | `sites.create` (write) / `sites.read` | D-6 |
-| CRUD | `/v1/sites` | Sites (timezone, address) | `sites.*` | D-6 |
-| CRUD | `/v1/sites/{id}/geofences` | Circle (centre, radius, max GPS accuracy) per site / zone | `geofences.manage` | D-6 |
-| CRUD | `/v1/teams` · `/v1/departments` | Teams, departments | `users.create` | D-6 |
-| CRUD | `/v1/projects` · `/v1/projects/{id}/jobs` | Projects and their jobs (activities, cost codes, QR value) | `jobs.manage` | D-6 |
-| CRUD | `/v1/users` | Sign-in accounts | `users.*` | D-7 |
+| GET / PATCH | `/v1/tenant` | Company settings, timezone, locale, feature flags | `tenant.read` / `tenant.update` | Built → D-6 |
+| CRUD | `/v1/regions` | Regions | `sites.create` (write) / `sites.read` | Built → D-6 |
+| CRUD | `/v1/sites` | Sites (timezone, address) | `sites.*` | Built → D-6 |
+| CRUD | `/v1/sites/{id}/geofences` | Circle (centre, radius, max GPS accuracy) per site / zone | `geofences.manage` | Built → D-6 |
+| CRUD | `/v1/teams` · `/v1/departments` | Teams, departments | `users.create` | Built → D-6 |
+| CRUD | `/v1/projects` · `/v1/projects/{id}/jobs` | Projects and their jobs (activities, cost codes, QR value) | `jobs.manage` | Built → D-6 |
+| CRUD | `/v1/users` | Sign-in accounts (list, create, change, disable / enable) | `users.*` | Built → D-7 |
 | POST / DELETE | `/v1/users/{id}/roles` | Assign / remove a role with its scope | `roles.assign` | D-7 |
-| CRUD | `/v1/employees` | Employee records (code, name, type, agency, team, sites) | `users.*` | D-7 |
-| POST / DELETE | `/v1/employees/{id}/assignments` | Project + role + job assignments | `users.update` | D-7 |
-| POST | `/v1/employees/{id}/deactivate` | Leaver: stops punching, starts retention clock | `users.deactivate` | D-7 |
-| CRUD | `/v1/agencies` | Contractor agencies, headcount cap | `users.create` | D-7 |
-| CRUD | `/v1/agencies/{id}/documents` | Agency documents with expiry date (metadata; file in V1) | `users.update` | D-7 |
+| CRUD | `/v1/employees` | Employee records (code, name, type, agency, department, team, home site) | `users.*` | Built → D-7 |
+| POST / DELETE | `/v1/employees/{id}/assignments` | Project + role + job assignments | `users.update` | Built → D-7 |
+| POST | `/v1/employees/{id}/deactivate` | Leaver: stops punching, disables the account, starts retention clock | `users.deactivate` | Built → D-7 |
+| CRUD | `/v1/agencies` | Contractor agencies, headcount cap | `users.create` | Built → D-7 |
+| CRUD | `/v1/agencies/{id}/documents` | Agency documents with expiry date (metadata; file in V1) | `users.update` | Built → D-7 |
 | POST | `/v1/employees/{id}/consents` · GET | Face / location consent records (text version, time, device) | `face.enroll` / O | D-10 |
 | POST | `/v1/employees/{id}/face-templates` | Upload encrypted embedding(s) (consent id required) | `face.enroll` | D-10 |
 | DELETE | `/v1/employees/{id}/face-templates` | Delete all templates | `face.delete` | D-10 |
@@ -602,7 +606,8 @@ Soft delete is used only where history needs the row (employees, sites, jobs).
   - Phone: platform keystores only, no hand-written cryptography.
   - **How we check it:** mobsfscan / MobSF crypto rules; code review checklist.
 - **CRYPTO-2** Key management
-  - 🔜 Per-tenant data keys wrapped by a master key held outside the database (D10).
+  - ✅ Master key in a file outside the database; per-purpose, per-tenant keys derived with HKDF; AES-256-GCM with the row bound as associated data (`app/core/crypto.py`, D5). Used first for two-factor secrets; face templates reuse it (D10).
+  - ⚠️ Key rotation and an external KMS are not built (V1); a lost key file means people re-enrol their authenticator apps.
   - Keys are never in the repository; gitleaks guards that.
   - **How we check it:** gitleaks in CI; review of key rotation.
 
@@ -610,13 +615,14 @@ Soft delete is used only where history needs the row (employees, sites, jobs).
 
 - **AUTH-1** Secure authentication
   - ✅ Device pairing.
-  - 🔜 Password + rotating sessions (D3), MFA for admins (D5).
+  - ✅ Password + rotating sessions (D3); TOTP two-factor with replay protection, lockout that a correct password can't reset, recovery codes; required for Admin L1/L2 (D5).
   - **How we check it:** API tests (refresh-reuse revokes the family, lockout, logout invalidates); MASTG auth tests with a proxy.
 - **AUTH-2** Local auth done safely
   - 🔜 Biometric / PIN unlock only unlocks a stored session, bound to the Keystore/Keychain (D9).
   - **How we check it:** MASTG local-auth tests with Frida/objection: bypassing the prompt gives no token.
 - **AUTH-3** Step-up for sensitive actions
-  - 🔜 Approvals, payroll and erase need a recent login or MFA (D5, D19).
+  - ✅ Mechanism done (D5): `require(permission, step_up=True)` demands a code in the last 10 minutes; role grants and removals use it.
+  - 🔜 Approvals, payroll and erase adopt it on their days (D14, D19, D24).
   - **How we check it:** API tests.
 
 **MASVS-NETWORK**
@@ -1193,9 +1199,9 @@ git switch main && git pull --ff-only
 - **CLI:** `create-admin` now grants `admin_l1`; `grant-role` (operator, no rank rule) and `roles <username>`.
 - **Tests:** 1093 in total, including all 488 matrix cells checked against four objects each (inside scope, elsewhere, own record, other tenant), the role HTTP rules, and the route-access walk.
 - **Limits until Day 6/7:**
-  - Region, site and team ids are not checked against real org records yet.
-  - A region grant doesn't yet reach the sites inside it.
-  - People don't have sites or teams yet, so managers reach users only tenant-wide.
+  - ~~Region, site and team ids are not checked against real org records yet.~~ Fixed on Day 6.
+  - ~~A region grant doesn't yet reach the sites inside it.~~ Fixed on Day 6.
+  - ~~People don't have sites or teams yet, so managers reach users only tenant-wide.~~ Fixed on Day 7.
 
 **Commands**
 
@@ -1230,41 +1236,96 @@ gh pr merge --squash --delete-branch
 git switch main && git pull --ff-only
 ```
 
-### Day 5 — MFA and audit log; week 1 review
+### Day 5 — Two-factor authentication, the audit log, session list; week 1 review
 
-**Build**
-- **TOTP MFA:**
-  - Required for A-L1 and A-L2, optional for others.
-  - Recovery codes (10, hashed).
-  - Step-up for sensitive actions: MFA within the last 10 minutes.
-- **Audit:**
-  - `audit_events` table: append-only (no update/delete in the repository code; the database user has no update/delete grant in Postgres).
-  - Each event stores `prev_hash` + `hash = SHA-256(prev_hash ‖ canonical JSON)`.
-  - `GET /v1/audit-events` and `GET /v1/audit-events/verify`.
-  - Every auth event and role change is written to it.
-- `GET /v1/me/sessions`, sign out a session.
+**Built** (written and verified; you run the commands below):
+- **Two-factor (TOTP, RFC 6238)** in `app/modules/mfa/`:
+  - 6 digits, 30-second steps, works with any authenticator app. The current step and one either side are accepted, and **a step is never accepted twice**, so a seen or logged code can't be replayed.
+  - 5 wrong codes in a row lock two-factor checks for 15 minutes. **A correct password does not reset that counter**, otherwise someone who knows the password gets five guesses per sign-in, forever.
+  - 10 single-use recovery codes, shown once, stored only as keyed hashes (HMAC; a copy of the database can't be brute-forced).
+- **Who must use it:** Admin L1 and L2 (`MFA_REQUIRED_ROLES`). Until they have enrolled, their session is **limited**: it can reach the enrolment endpoints and nothing else (`403` with `code: "mfa_setup_required"`). Gaining such a role later limits an already signed-in session immediately. Everyone else can opt in.
+- **Sign-in with a code:** a correct password returns `mfaRequired` + a 5-minute, single-use `mfaToken` (5 tries); `POST /v1/auth/mfa/verify` trades it plus a code for tokens.
+- **Step-up:** `require(permission, step_up=True)`. A person with two-factor on must have confirmed the session with a code in the last 10 minutes (`403`, `code: "mfa_step_up_required"`, then `POST /v1/auth/mfa/step-up`). Role grants and removals use it. A refresh carries the confirmation forward instead of renewing it.
+- **Encrypted secrets** (`app/core/crypto.py`): AES-256-GCM, keys derived with HKDF from a master key in `data/master.key` (owner-only, created on first use; set `TRUSTPUNCH_MASTER_KEY_FILE` to keep it elsewhere). The row's id is bound into the ciphertext, so a stolen secret can't be moved to another account.
+- **Audit log** (`app/modules/audit/`):
+  - Append-only: the database itself refuses UPDATE and DELETE (SQLite triggers now; revoked privileges on PostgreSQL).
+  - Each event stores the previous event's hash; `GET /v1/audit-events/verify` (and `app.cli audit-verify`) recomputes the whole chain and compares it with the stored head.
+  - Written in the **same transaction** as the change it records.
+  - Records who, what, object, address, user agent, request id. **Never secrets:** keys containing `password`, `token` or `secret` are refused, and a failed sign-in with an unknown username doesn't keep what was typed.
+  - Concurrent writers queue on the tenant's head row, so the chain can't fork (tested with 4 threads).
+  - Honest limit: it exposes edits, removals and truncation. Someone who can write the database and rewrites the whole chain *and* the head leaves no trace, so copy `app.cli audit-head` somewhere they can't reach.
+  - Events so far: sign-ins and failures (with reason), two-factor enrolment/use/lockout, refresh-token reuse, sign-out, password changes, account creation/disable, role grants/removals, session revocation.
+- **Sessions:** `GET /v1/me/sessions` (one entry per sign-in: where, when, whether it passed a code) and `DELETE /v1/me/sessions/{id}`. Someone else's sign-in looks like it doesn't exist.
+- **Reading the log:** `GET /v1/audit-events` (newest first, `limit`, `cursor`, `action`, `actorUserId`, `objectId`). Until events carry a site a site admin gets an empty list; since Day 6 they do (see Day 6).
+- **Operator commands:** `mfa-setup <user>` (enrol at the terminal; recorded as the operator's action), `mfa-reset <user>` (lost phone *and* recovery codes; signs them out everywhere), `audit-verify`, `audit-head`.
+- **New dependencies:** `pyotp==2.12.2`, `cryptography==50.0.2`.
+- **Tests:** 1186 (93 new). I also broke the code on purpose in 9 ways (no replay protection, password resetting the lockout, no step-up, no limited session, challenge reuse, unchecked hashes, unchecked head, secrets allowed in the log, revoking anyone's session) and every one is caught.
 
-**Week 1 review:**
-- Run the nightly security workflow by hand.
-- Read the Schemathesis and ZAP reports and fix what they find.
+**Your admin account:** after this day your Day-3 admin (Admin L1) is in the limited state until it has two-factor. Step 1 of the commands below does that.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-05-mfa-audit
-cd backend && .venv/bin/alembic revision --autogenerate -m "0005 mfa and audit" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
-gh workflow run Security && gh run watch
-gh run download --name api-dast-reports --dir /tmp/tp-dast && open /tmp/tp-dast
+cd ~/Developer/work/trust_punch/backend
+.venv/bin/pip-compile --generate-hashes --allow-unsafe --strip-extras --output-file=requirements.txt requirements.in
+.venv/bin/pip-compile --generate-hashes --allow-unsafe --strip-extras --output-file=requirements-dev.txt requirements-dev.in
+.venv/bin/pip-sync requirements-dev.txt
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1186 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day05 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0005 (head)
+
+# 1. Two-factor for your admin: type the printed key into an authenticator app
+#    (1Password, Google Authenticator, Authy...), then the code it shows
+.venv/bin/python -m app.cli mfa-setup admin
+ls -l data/master.key                                          # expect: -rw-------
+#    BACK UP data/master.key somewhere safe (password manager). Lose it and
+#    everyone re-enrols their authenticator app. Never commit it (data/ is ignored).
+
+# 2. Keep a copy of the audit head somewhere the server's machine can't change
+.venv/bin/python -m app.cli audit-verify && .venv/bin/python -m app.cli audit-head
+
+.venv/bin/python scripts/export_openapi.py > ../docs/openapi.json
+cd ..
 ```
 
-**Conclusion:** admins use MFA; every security-relevant action is in a tamper-evident log; first dynamic scan reviewed.
+**Conclusion:**
+- Admins use two-factor, and a code can't be replayed or guessed around.
+- Sensitive actions need a fresh code.
+- Every security-relevant action lands in a log that shows tampering.
+- People can see and end their own sign-ins.
 
 ```bash
-git add backend/app/modules/auth backend/app/modules/audit backend/app/core backend/migrations/versions backend/tests docs/openapi.json
-git commit -m "feat(security): TOTP MFA with step-up, hash-chained append-only audit log"
-git push -u origin day-05-mfa-audit && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git add backend/app backend/migrations backend/tests backend/README.md backend/requirements.in \
+        backend/requirements.txt backend/requirements-dev.txt docs/openapi.json \
+        docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(security): TOTP two-factor with step-up, encrypted secrets, hash-chained append-only audit log, session list" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-05-mfa-audit
+gh pr create --fill --base main
+gh pr checks --watch
 ```
+
+**Then, once the pull request is merged: the week-1 review.** The slow scans (API fuzzing, OWASP ZAP, MobSF on the APK) normally run at night; run them now and read what they say.
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+
+gh workflow run Security --ref main
+sleep 10 && gh run watch "$(gh run list --workflow Security --limit 1 --json databaseId --jq '.[0].databaseId')"
+RUN=$(gh run list --workflow Security --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run download "$RUN" --name api-dast-reports --dir /tmp/tp-dast && open /tmp/tp-dast
+gh run download "$RUN" --name mobsf-report --dir /tmp/tp-mobsf && open /tmp/tp-mobsf
+```
+
+Read the ZAP report (`zap-report.html`), the Schemathesis output and the MobSF score, and note anything new in `docs/progress/`. **Known limit:** the nightly API scan signs in with a *device* token only, so it exercises the pairing and punch routes but gets "401" on every person-facing route. Giving it a signed-in admin (with a code) is planned for Day 23.
+
+Then start Day 6: `git switch -c day-06-org`.
+
 
 ---
 
@@ -1272,58 +1333,151 @@ git push -u origin day-05-mfa-audit && gh pr create --fill --base main && gh pr 
 
 ### Day 6 — Org: tenant, regions, sites, geofences, teams, projects, jobs
 
-**Build**
-- CRUD with scope checks for the tenant, regions, sites, geofences, teams, departments, projects and jobs.
-- **Geofences:**
-  - Radius 20–1000 m.
-  - `max_accuracy_m` defaults to 30 (as in the app).
-  - Coordinates range-checked.
-- `POST /v1/pair-codes`, `GET /v1/devices`, block / unblock (moves these from the CLI to the API).
-- Authz matrix rows for all of the above.
+**Built** (written and verified; you run the commands below):
+- **Company structure** (`app/modules/org/`): tenant settings, **regions, sites, geofences, teams, departments**. Hierarchy: company › region › site › team.
+  - `GET|PATCH /v1/tenant` (name, locale, time zone), `/v1/regions`, `/v1/sites`, `/v1/sites/{id}/geofences`, `/v1/teams`, `/v1/departments`: list, create, read, change, remove.
+  - **Geofences:** radius 20–1000 m; `max_accuracy_m` 5–100, default 30 (as in the app); latitude/longitude range-checked, NaN and Infinity refused.
+  - **Sites and projects are archived, never deleted**, so history keeps pointing at something. Regions and teams can be deleted only when nothing uses them (no role granted there).
+  - **Who can do what is by scope**: a site admin lists, reads and changes only their site; a region admin everything in their region; company-wide actions (new region, new department, a site with no region, moving a site out of its region) need a company-wide role. Out of scope looks like "not found" (404); no permission is 403.
+  - **Reading follows team membership, writing does not**: a team manager can read their team's site, geofences and projects, but not change them.
+  - Names and codes are tidied (whitespace, case) and checked on the way in (`core/schemas.py`); a stale edit is refused with `409 version_conflict` when the caller sends the `version` they read.
+- **Projects and jobs** (`app/modules/jobs/`): a project can run at several sites (or none = company-wide); jobs inside it have a code, optional cost code and a **QR value** (`TPJ-` + 12 characters) that is unique and never changes. Project and job codes are unique company-wide and fixed once made. `/v1/projects`, `/v1/projects/{id}/sites`, `/v1/projects/{id}/jobs`.
+- **Devices through the API** (`app/modules/devices/`): `POST /v1/pair-codes` (optionally for a site), `GET /v1/devices` (only those in your scope), `POST /v1/devices/{id}/block` and `/unblock`. The code is shown once and **never written to the audit log**. A device paired with a site code is tied to that site. The unversioned `/devices/pair` the app uses today still works. The CLI got `pair-code --site-id`.
+- **Roles now check real places:** granting a role at a site, region or team that doesn't exist is refused; a region role reaches the sites inside the region (this was the Day-4 gap).
+- **Audit events carry a site**, so a site admin can read events for their own site (`GET /v1/audit-events`); region admins see events for sites in their region. `site_id` is part of an event's hash **only when set**, so every event written before today keeps its hash and the chain still verifies (tested on a Day-5 database).
+- **Lists** are paged by a keyset cursor (`limit` up to 200, `nextCursor`), not offsets, so rows aren't skipped or repeated while others are added.
+- **Database (migration 0006):** the old `sites` table (places phones reported, used by the punch checks) is renamed `reported_sites`; Day 11 retires it. New tables: regions, sites, geofences, teams, departments, projects, project_sites, jobs; new columns on tenants, devices, pair_codes, audit_events. Forward-only, like the others.
+- **Dependency:** `tzdata==2026.6` (time-zone names are checked against it; the lock files already include it).
+- **Tests:** 1358 (172 new): org 61, tenant 5, jobs 25, device admin 29, migration and hash compatibility 6, cursors and field types 43, route gating 2, plus the updated older tests. I also broke the code on purpose in 6 ways (a manager changing a device without permission, no version check, a site admin seeing every site, another company's device reachable, an archived project taking jobs, a pair code not logged at its site) and every one is caught. One of them was first missed (the route's own tenant check hid a missing check in the service); a test now covers the service directly.
+- **Checked end to end:** the phone's real-server test passes against this server; the OpenAPI file and both lock files match what CI regenerates.
+
+**Honest limits**
+- Geofences are circles only; nothing checks a punch against them yet (Day 11, when punches take the roster from the server).
+- People don't belong to sites or teams yet (Day 7), so a team's manager still reads users company-wide only.
+- The old `reported_sites` table stays until Day 11.
+- No `Idempotency-Key` on the new `POST`s yet: a repeated create returns `409` (duplicate name or code) rather than the first answer.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-06-org
-cd backend && .venv/bin/alembic revision --autogenerate -m "0006 org structure" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
+cd ~/Developer/work/trust_punch/backend
+git branch --show-current                                      # expect: day-06-org
+.venv/bin/pip-sync requirements-dev.txt                        # lock files already updated (tzdata)
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1358 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day06 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0006 (head)
+.venv/bin/python -m app.cli audit-verify                       # the Day-5 chain must still verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
 ```
 
-**Conclusion:** the company structure lives on the server, editable only within each role's scope.
+**Conclusion:**
+- The company's structure lives on the server, and each role can read and change only its own part.
+- Phones are paired and blocked through the API, for a site, with the code never logged.
+- Admins at a site see the audit trail of their site, and the chain from before today still verifies.
 
 ```bash
-git add backend/app/modules/tenancy backend/app/modules/org backend/app/modules/devices backend/migrations/versions backend/tests docs/openapi.json
-git commit -m "feat(org): tenant, regions, sites with geofences, teams, projects and jobs; device admin API"
-git push -u origin day-06-org && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git add backend/app backend/migrations backend/tests backend/README.md backend/requirements.in \
+        backend/requirements.txt backend/requirements-dev.txt docs/openapi.json \
+        docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(org): tenant, regions, sites with geofences, teams, departments, projects and jobs; device admin API; site-scoped audit events" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-06-org
+gh pr create --fill --base main
+gh pr checks --watch
 ```
+
+**Then, once all checks are green:**
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Only after it says MERGED: `git switch -c day-07-employees`.
+
+---
 
 ### Day 7 — Employees, users, role assignment, contractor agencies
 
-**Build**
-- **Employees:**
-  - Employee records with assignments (project, role, job), the same model as the app's `Worker.assignments`.
-  - Deactivation for leavers.
-- **Users and roles:**
-  - The link between user and employee.
-  - Role assignment with the rank rule (no self-assignment, no equal or higher rank).
-- **Agencies:** `headcount_cap` enforced when adding a contractor; documents with expiry dates.
-- `PATCH /v1/me` allows only the phone number and photo.
+**Built** (written and verified; you run the commands below):
+- **Employees** (`app/modules/employees/`): `/v1/employees` (list with filters and search, create, change), `deactivate` / `reactivate`, and `/v1/employees/{id}/assignments` (project + role + optional job, one per project, as the app's `Worker.assignments`).
+  - An employee is `employee` or `contractor` (fixed once made, like the code). Where they work is a **home site** and optionally a **team** of that site; naming a team alone moves them to the team's site, moving the site drops a team that works elsewhere. Someone with no site is company-wide.
+  - **Who sees whom:** a site admin the people at their site, a region admin the region's, a team manager their team, a person only themselves. Out of reach looks like "not found".
+  - **Nobody changes their own record:** changes are judged on where the person works, never on "it's me", so staff can't move or promote themselves.
+  - A **leaver** (`deactivate`) keeps the record, gets a leaving day, and the linked account is switched off at once. Reactivating does not switch the account back on. You can't deactivate yourself or the last Admin L1.
+  - Teams and departments that still have people can't be deleted (409).
+- **Contractor agencies** (`app/modules/agencies/`): `/v1/agencies` with a **headcount cap** on active contractors, and `/v1/agencies/{id}/documents` (licence, insurance, contract, certificate, other; title, reference, expiry day). `GET /v1/agency-documents?withinDays=30` lists what is expired or running out.
+  - Adding, reactivating or moving a contractor over the cap is refused (`409 headcount_cap_reached`); the cap can't be set below the number already active. The agency's row is locked before counting, so two people adding at once can't both take the last place.
+  - A document runs out at the end of its expiry day (`valid` / `expiring` within 30 days / `expired` / `no_expiry`). The server reports this; it does not stop a contractor working.
+  - Anyone whose `users.read` reaches a place can read agencies (a site admin has to pick one); changing them is for company-wide roles.
+- **Accounts** (`/v1/users`): list, create, change, `disable`, `enable`. An account sits where its employee sits; one with no employee is company-wide. Making one for an employee needs the right over that employee.
+  - **First password:** the creator chooses it, so the person **must change it before doing anything else**: every other call answers `403 password_change_required` until `POST /v1/me/password`. (The server doesn't send invitations yet.)
+  - Disabling ends every session at once; you can't disable yourself or the last Admin L1.
+  - `GET /v1/users/{id}/roles` now follows the person's place (a Day-4 limit).
+- **`PATCH /v1/me`:** the person's own phone number and nothing else; `GET /v1/me` now shows `phone`, `employeeId` and `passwordChangeRequired`. The number never goes into the audit log.
+- **Audit:** every change carries the person's site, so site admins read the trail for their own people.
+- **Database (migration 0007):** agencies, agency_documents, employees, employee_assignments; users gain `phone` and `must_change_password` (0 for everyone existing, so nobody is locked out by the upgrade).
+- **Small things:** `core/svc.py` (shared service helpers), phone and day field types, `roles.is_last_admin`.
+- **Tests:** 1464 (106 new): agencies 28, employees 52, accounts and `/me` 24, migration 2, plus the route-gating list. I also broke the code on purpose in 12 ways (cap off, cap lowered below headcount, a document expiring a day early, a site admin seeing everyone, people editing their own record, moving people to any site, a leaver keeping their account, deactivating yourself, no forced password change, disabling the last admin, the user list showing everyone, a team alone not moving the site). 11 were caught at once; one was hidden by the last-admin rule, so there is now a test with two admins. All 12 are caught.
+- **Checked end to end:** the phone's real-server test passes; the OpenAPI copy and both lock files match what CI regenerates (no new packages).
+
+**Honest limits**
+- **No photo yet:** `PATCH /v1/me` takes the phone only. A photo needs file storage; it comes with face enrolment (Day 10).
+- **Agency documents are metadata only;** the file itself is V1. Expiry is judged on the server's UTC date, not each site's.
+- **Accounts have no invitation flow:** whoever makes one hands over the first password. Email or SMS invitations are V1.
+- **Role grants stay when someone leaves.** The account is disabled, so they do nothing; remove the roles too if the account is ever re-enabled.
+- **Accounts made before today** (your admin) are not linked to an employee, so only company-wide roles reach them.
+- The headcount cap is serialised by a row lock; it is tested one request at a time, not with parallel requests. PostgreSQL (later) uses a true row lock.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-07-people
-cd backend && .venv/bin/alembic revision --autogenerate -m "0007 employees agencies" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
+cd ~/Developer/work/trust_punch
+git switch -c day-07-employees                                 # the work is uncommitted on main; it comes with you
+cd backend
+git branch --show-current                                      # expect: day-07-employees
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1464 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day07 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0007 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
 ```
 
-**Conclusion:** people, contractors and roles are managed on the server, with privilege escalation blocked and tested.
+**Conclusion:**
+- People, contractors and their accounts are managed on the server, each role seeing and changing only its own.
+- Contractor agencies are capped, and lapsing documents are visible before they matter.
+- Leavers lose access at once; new accounts must be made the person's own before use.
 
 ```bash
-git add backend/app/modules/employees backend/app/modules/agencies backend/app/modules/users backend/migrations/versions backend/tests docs/openapi.json
-git commit -m "feat(people): employees with assignments, agencies with caps and document expiry, safe role assignment"
-git push -u origin day-07-people && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git add backend/app backend/migrations backend/tests backend/README.md docs/openapi.json \
+        docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(people): employees and contractors with assignments, agencies with headcount cap and document expiry, accounts with forced first-password change, own phone" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-07-employees
+gh pr create --fill --base main
+gh pr checks --watch
 ```
+
+**Then, only when every required check shows pass** (the backend job and "Phone code against a real server" are the slow ones):
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Then start Day 8 only after it says MERGED: `git switch -c day-08-shifts`.
+
+---
 
 ### Day 8 — Shifts, assignments, weekly offs, holidays
 

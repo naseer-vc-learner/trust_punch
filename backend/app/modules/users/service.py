@@ -5,19 +5,24 @@ rules ("one capital, one symbol") do not. A password must be 12-128
 characters, not a well-known or patterned one, and not contain the username.
 The upper limit stops very long inputs being used to make hashing expensive.
 
-Callers own the transaction: nothing here commits.
+Callers own the transaction: nothing here commits. Account creation and
+enabling/disabling are written to the audit log in that same transaction.
 """
 
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import Connection, RowMapping
 
 from app.core import security
+from app.core.domain import NotFound, VersionConflict
 from app.core.ids import new_id
+from app.modules.audit import service as audit
 
 from . import repo
+from .models import users as users_table
 
 MIN_PASSWORD = 12
 MAX_PASSWORD = 128
@@ -129,7 +134,15 @@ def create_user(
     display_name: str,
     password: str,
     email: str | None = None,
+    *,
+    actor_user_id: str | None = None,
+    actor_label: str | None = None,
+    must_change_password: bool = False,
+    site_id: str | None = None,
 ) -> str:
+    """Makes an account (no commit). With [must_change_password] the person has
+    to choose their own password before anything else. [site_id]: the site the
+    person works at, so the audit event can be read by that site's admins."""
     name = normalise_username(username)
     if not USERNAME.match(name):
         raise InvalidUsername(
@@ -152,11 +165,46 @@ def create_user(
             "email": email,
             "password_hash": security.hash_password(password),
             "password_changed_at": now,
+            "must_change_password": int(must_change_password),
             "created_at": now,
             "updated_at": now,
         },
     )
+    audit.record(
+        conn,
+        tenant_id,
+        "users.created",
+        actor_user_id=actor_user_id,
+        actor_label=actor_label,
+        object_type="user",
+        object_id=user_id,
+        site_id=site_id,
+        detail={"username": name},
+    )
     return user_id
+
+
+def list_users(
+    conn: Connection,
+    tenant_id: str,
+    *,
+    only_ids: list[str] | None,
+    status: str | None,
+    search: str | None,
+    limit: int,
+    after: tuple[str, ...] | None,
+) -> list[RowMapping]:
+    """By username; one row more than [limit] tells there is another page.
+    [only_ids] None: every account of the company."""
+    return repo.list_users(
+        conn,
+        tenant_id,
+        only_ids=only_ids,
+        status=status,
+        search=search,
+        limit=limit,
+        after=after,
+    )
 
 
 def find(conn: Connection, tenant_id: str, username: str) -> RowMapping | None:
@@ -165,6 +213,10 @@ def find(conn: Connection, tenant_id: str, username: str) -> RowMapping | None:
 
 def get(conn: Connection, user_id: str) -> RowMapping | None:
     return repo.by_id(conn, user_id)
+
+
+def password_change_required(user: RowMapping) -> bool:
+    return bool(user["must_change_password"])
 
 
 def is_locked(user: RowMapping, now: str) -> bool:
@@ -201,5 +253,65 @@ def change_password(conn: Connection, user: RowMapping, new_password: str) -> No
     repo.set_password(conn, user["id"], security.hash_password(new_password), now_iso())
 
 
-def set_disabled(conn: Connection, user_id: str, disabled: bool) -> bool:
-    return repo.set_status(conn, user_id, "disabled" if disabled else "active", now_iso()) > 0
+def update_profile(
+    conn: Connection,
+    tenant_id: str,
+    user_id: str,
+    changes: dict[str, Any],
+    version: int | None,
+    *,
+    actor_user_id: str | None,
+    actor_label: str | None,
+    site_id: str | None,
+) -> RowMapping:
+    """Changes display_name and/or email (no commit). A stale [version] is refused."""
+    if changes:
+        if not repo.update(conn, users_table, user_id, changes, now_iso(), version):
+            conn.rollback()
+            raise VersionConflict()
+        audit.record(
+            conn,
+            tenant_id,
+            "users.updated",
+            actor_user_id=actor_user_id,
+            actor_label=actor_label,
+            object_type="user",
+            object_id=user_id,
+            site_id=site_id,
+            detail={"fields": ",".join(sorted(changes))},
+        )
+    user = repo.by_id(conn, user_id)
+    if user is None or user["tenant_id"] != tenant_id:
+        raise NotFound()
+    return user
+
+
+def set_phone(conn: Connection, user_id: str, phone: str | None) -> None:
+    """Changes the person's own phone number (no commit; the caller audits)."""
+    repo.set_phone(conn, user_id, phone, now_iso())
+
+
+def set_disabled(
+    conn: Connection,
+    user_id: str,
+    disabled: bool,
+    *,
+    actor_user_id: str | None = None,
+    actor_label: str | None = None,
+    site_id: str | None = None,
+) -> bool:
+    changed = repo.set_status(conn, user_id, "disabled" if disabled else "active", now_iso()) > 0
+    user = repo.by_id(conn, user_id) if changed else None
+    if user is not None:
+        audit.record(
+            conn,
+            user["tenant_id"],
+            "users.disabled" if disabled else "users.enabled",
+            actor_user_id=actor_user_id,
+            actor_label=actor_label,
+            object_type="user",
+            object_id=user_id,
+            site_id=site_id,
+            detail={"username": user["username"]},
+        )
+    return changed

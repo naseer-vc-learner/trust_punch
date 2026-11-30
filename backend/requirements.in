@@ -16,3 +16,9 @@ alembic==1.20.1
 pydantic-settings==2.16.3
 # Password hashing (argon2id).
 argon2-cffi==25.1.0
+# Two-factor codes (TOTP, RFC 6238).
+pyotp==2.12.2
+# AES-GCM encryption and key derivation for secrets stored in the database.
+cryptography==50.0.2
+# The time-zone database, so site time zones validate on servers that ship none.
+tzdata==2026.6

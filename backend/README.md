@@ -74,7 +74,7 @@ the phone cannot reach the Mac.
 ## Operator commands
 
 ```bash
-.venv/bin/python -m app.cli pair-code          # another code (one phone each)
+.venv/bin/python -m app.cli pair-code [--site-id <id>]   # another code (one phone each)
 .venv/bin/python -m app.cli devices            # paired phones
 .venv/bin/python -m app.cli block <device-id>  # stop a lost phone uploading
 .venv/bin/python -m app.cli unblock <device-id>
@@ -138,6 +138,108 @@ The full matrix is `app/rbac/permissions.py`; `GET /v1/roles` returns it.
 - `GET /v1/me` lists your roles and permission codes, so the app can hide
   what you can't use. The server still checks every request.
 
+## Two-factor authentication
+
+Admin L1 and L2 must use an authenticator app; anyone else can opt in. Until
+an admin has set it up, their session can do nothing but set it up.
+
+```bash
+.venv/bin/python -m app.cli mfa-setup <username>   # at the server: type the printed key into the app
+.venv/bin/python -m app.cli mfa-reset <username>   # lost phone AND recovery codes: they set up again
+```
+
+Over the API (what the app does, from Day 9): `POST /v1/me/mfa/totp/setup`
+returns the secret and an `otpauth://` link; `POST /v1/me/mfa/totp/confirm`
+with a code turns it on and returns 10 one-time recovery codes (shown once).
+After that a sign-in is two steps: `POST /v1/auth/login` answers
+`{"mfaRequired": true, "mfaToken": ...}`, and `POST /v1/auth/mfa/verify` with
+the token and a code (or a recovery code) returns the tokens.
+
+- A code works once: the same one is refused even inside its 30 seconds.
+- 5 wrong codes in a row lock two-factor checks for 15 minutes, and a correct
+  password does not reset that count.
+- **Sensitive actions** (granting or removing a role, for now) need a code
+  from the last 10 minutes. The server answers `403` with
+  `"code": "mfa_step_up_required"`; the app sends a code to
+  `POST /v1/auth/mfa/step-up` and retries.
+- Other refusals carry a stable `code` too: `mfa_setup_required`,
+  `mfa_code_invalid`, `mfa_locked`, `mfa_challenge_invalid`.
+
+## The master key
+
+Two-factor secrets are stored encrypted (AES-256-GCM) with keys derived from
+one master key in `data/master.key` (or `TRUSTPUNCH_MASTER_KEY_FILE`). It is
+created on first use with owner-only permissions; the server refuses to use a
+key file other users can read. **Back it up apart from the database.** If it
+is lost, nothing encrypted with it can be read and people set up their
+authenticator apps again. Never commit it (`data/` is git-ignored). Face
+templates (Day 10) use the same key.
+
+## The company's structure (regions, sites, teams, projects)
+
+Managed through the API (`/v1/tenant`, `/regions`, `/sites`,
+`/sites/{id}/geofences`, `/teams`, `/departments`, `/projects`,
+`/projects/{id}/jobs`; see `docs/openapi.json`). Each role reaches only its own
+scope: out of scope looks like "not found", no permission is 403. Sites and
+projects are archived, not deleted. Lists take `limit` and `cursor` and return
+`nextCursor`. Sending the `version` you read with a change refuses it (409,
+`version_conflict`) if someone else changed the record first.
+
+Phones are paired from the API too: `POST /v1/pair-codes` (optionally with a
+`siteId`), `GET /v1/devices`, `POST /v1/devices/{id}/block` and `/unblock`.
+
+## People: employees, contractors, accounts
+
+An **employee** is someone who punches (staff, or a contractor supplied by an
+agency). A sign-in **account** (`/v1/users`) is separate: most workers have none,
+and an admin may have no employee record. When both exist they are linked, one
+to one, and the account sits where its employee sits, so a site admin reaches
+the accounts of the people at their site.
+
+- `/v1/employees` (list with `siteId`, `teamId`, `agencyId`, `type`, `status`,
+  `q`; create; change; `deactivate` and `reactivate`) and
+  `/v1/employees/{id}/assignments` (project + role + optional job).
+- `/v1/agencies` (a `headcountCap` on active contractors) and
+  `/v1/agencies/{id}/documents` (kind, title, reference, `expiresOn`);
+  `GET /v1/agency-documents` lists what is expired or runs out within
+  `withinDays` (default 30).
+- `/v1/users` (list, create, change, `disable`, `enable`). An account made for
+  someone has a first password chosen by whoever made it; until the person
+  changes it (`POST /v1/me/password`) every other call answers 403
+  `password_change_required`. Accounts for employees need a right over that
+  employee; accounts for nobody in particular are for company-wide roles.
+- `PATCH /v1/me` changes the person's own phone number and nothing else.
+
+A leaver (`deactivate`) keeps their record, gets a leaving day, and the linked
+account is switched off at once. Reactivating a person does **not** switch the
+account back on; use `POST /v1/users/{id}/enable`. Nobody can deactivate or
+disable themselves, or the last Admin L1.
+
+## The audit log
+
+Every sign-in, failure, sign-out, password change, two-factor change, account
+change and role change is recorded in the same transaction as the change.
+
+```bash
+.venv/bin/python -m app.cli audit-verify   # recompute the whole chain
+.venv/bin/python -m app.cli audit-head     # newest number + hash: copy it somewhere safe
+```
+
+`GET /v1/audit-events` (needs `audit.read`) lists events, newest first, with
+`limit`, `cursor`, `action` (prefix), `actorUserId` and `objectId` filters
+(site admins see events for their own sites, region admins for their region's);
+`GET /v1/audit-events/verify` checks the chain.
+
+- **Append-only:** the database refuses to change or delete an event.
+- **Tamper-evident:** each event includes the previous event's hash. An edited
+  or removed event, or events cut off the end, are found. Someone who can
+  write the database and rewrites the whole chain and the stored head leaves no
+  trace, which is why you keep a copy of `audit-head` elsewhere.
+- **No secrets:** passwords, tokens and codes are never written, and a failed
+  sign-in with an unknown username does not keep what was typed.
+- Each person can see and end their own sign-ins: `GET /v1/me/sessions`,
+  `DELETE /v1/me/sessions/{id}`.
+
 ## How the code is laid out
 
 ```
@@ -146,7 +248,10 @@ app/core/            config (TRUSTPUNCH_*), database + migrations, RFC 9457 erro
                      request ids, security headers, JSON access log
 app/modules/<name>/  router.py (HTTP) → service.py (rules) → repo.py (SQL)
                      deps.py: dependencies other modules may use
-migrations/          Alembic: 0001 = the schema before migrations, 0002 = tenants
+migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 users + sessions,
+                     0004 roles, 0005 two-factor + audit log,
+                     0006 org structure, projects/jobs, device sites,
+                     0007 employees, agencies, account phone + forced password change
 ```
 
 Another module may import only a module's `service.py` or `deps.py`;
