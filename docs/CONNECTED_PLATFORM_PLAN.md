@@ -418,15 +418,19 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | GET | `/health` | Liveness | public | Built |
 | GET | `/v1/health/ready` | Readiness (database, migrations) | public | D-2 |
 | GET | `/v1/meta/version` | Server version, minimum app version | public | D-2 |
-| POST | `/v1/auth/login` | Password login → tokens, or an MFA challenge | public, rate-limited | D-3 |
-| POST | `/v1/auth/mfa/verify` | TOTP code → tokens | challenge token | D-5 |
+| POST | `/v1/auth/login` | Password login → tokens, or an MFA challenge (`mfaRequired` + `mfaToken`) | public, rate-limited | D-3 (challenge D-5) |
+| POST | `/v1/auth/mfa/verify` | Challenge + app code or recovery code → tokens | challenge token | D-5 |
+| POST | `/v1/auth/mfa/step-up` | Confirm this session with a code (sensitive actions, valid 10 min) | session | D-5 |
 | POST | `/v1/auth/refresh` | Rotate refresh token | refresh token | D-3 |
 | POST | `/v1/auth/logout` | Revoke this session (or all with `?all=true`) | session | D-3 |
 | GET | `/v1/me` | Me, my role assignments, scopes, permission codes | session | D-4 |
 | PATCH | `/v1/me` | Own phone number / photo only | `users.update` (O) | D-7 |
 | POST | `/v1/me/password` | Change password (old password required) | session | D-3 |
-| POST / DELETE | `/v1/me/mfa/totp` | Enrol / remove TOTP | session (+MFA to remove) | D-5 |
-| GET | `/v1/me/sessions` · DELETE `/v1/me/sessions/{id}` | My sessions, sign one out | session | D-5 |
+| GET | `/v1/me/mfa` | Is two-factor on / required, recovery codes left | session | D-5 |
+| POST | `/v1/me/mfa/totp/setup` · `/confirm` | New secret for an authenticator app; a code turns it on and returns recovery codes (once) | session | D-5 |
+| POST | `/v1/me/mfa/totp/disable` | Password + code turns it off (refused for Admin L1/L2) | session | D-5 |
+| POST | `/v1/me/mfa/recovery-codes` | New recovery codes (needs an app code) | session | D-5 |
+| GET | `/v1/me/sessions` · DELETE `/v1/me/sessions/{id}` | Where I'm signed in (one entry per sign-in, `id` = sign-in), sign one out | session | D-5 |
 | POST | `/devices/pair` → `/v1/devices/pair` | Pairing code → device token | public, rate-limited | Built → D-2 |
 | GET | `/devices/me` → `/v1/devices/me` | This device | device token | Built → D-2 |
 | POST | `/v1/pair-codes` | Make a one-time pairing code (replaces the CLI) | `kiosks.manage` / `devices.block` | D-6 |
@@ -602,7 +606,8 @@ Soft delete is used only where history needs the row (employees, sites, jobs).
   - Phone: platform keystores only, no hand-written cryptography.
   - **How we check it:** mobsfscan / MobSF crypto rules; code review checklist.
 - **CRYPTO-2** Key management
-  - 🔜 Per-tenant data keys wrapped by a master key held outside the database (D10).
+  - ✅ Master key in a file outside the database; per-purpose, per-tenant keys derived with HKDF; AES-256-GCM with the row bound as associated data (`app/core/crypto.py`, D5). Used first for two-factor secrets; face templates reuse it (D10).
+  - ⚠️ Key rotation and an external KMS are not built (V1); a lost key file means people re-enrol their authenticator apps.
   - Keys are never in the repository; gitleaks guards that.
   - **How we check it:** gitleaks in CI; review of key rotation.
 
@@ -610,13 +615,14 @@ Soft delete is used only where history needs the row (employees, sites, jobs).
 
 - **AUTH-1** Secure authentication
   - ✅ Device pairing.
-  - 🔜 Password + rotating sessions (D3), MFA for admins (D5).
+  - ✅ Password + rotating sessions (D3); TOTP two-factor with replay protection, lockout that a correct password can't reset, recovery codes; required for Admin L1/L2 (D5).
   - **How we check it:** API tests (refresh-reuse revokes the family, lockout, logout invalidates); MASTG auth tests with a proxy.
 - **AUTH-2** Local auth done safely
   - 🔜 Biometric / PIN unlock only unlocks a stored session, bound to the Keystore/Keychain (D9).
   - **How we check it:** MASTG local-auth tests with Frida/objection: bypassing the prompt gives no token.
 - **AUTH-3** Step-up for sensitive actions
-  - 🔜 Approvals, payroll and erase need a recent login or MFA (D5, D19).
+  - ✅ Mechanism done (D5): `require(permission, step_up=True)` demands a code in the last 10 minutes; role grants and removals use it.
+  - 🔜 Approvals, payroll and erase adopt it on their days (D14, D19, D24).
   - **How we check it:** API tests.
 
 **MASVS-NETWORK**
@@ -1230,41 +1236,96 @@ gh pr merge --squash --delete-branch
 git switch main && git pull --ff-only
 ```
 
-### Day 5 — MFA and audit log; week 1 review
+### Day 5 — Two-factor authentication, the audit log, session list; week 1 review
 
-**Build**
-- **TOTP MFA:**
-  - Required for A-L1 and A-L2, optional for others.
-  - Recovery codes (10, hashed).
-  - Step-up for sensitive actions: MFA within the last 10 minutes.
-- **Audit:**
-  - `audit_events` table: append-only (no update/delete in the repository code; the database user has no update/delete grant in Postgres).
-  - Each event stores `prev_hash` + `hash = SHA-256(prev_hash ‖ canonical JSON)`.
-  - `GET /v1/audit-events` and `GET /v1/audit-events/verify`.
-  - Every auth event and role change is written to it.
-- `GET /v1/me/sessions`, sign out a session.
+**Built** (written and verified; you run the commands below):
+- **Two-factor (TOTP, RFC 6238)** in `app/modules/mfa/`:
+  - 6 digits, 30-second steps, works with any authenticator app. The current step and one either side are accepted, and **a step is never accepted twice**, so a seen or logged code can't be replayed.
+  - 5 wrong codes in a row lock two-factor checks for 15 minutes. **A correct password does not reset that counter**, otherwise someone who knows the password gets five guesses per sign-in, forever.
+  - 10 single-use recovery codes, shown once, stored only as keyed hashes (HMAC; a copy of the database can't be brute-forced).
+- **Who must use it:** Admin L1 and L2 (`MFA_REQUIRED_ROLES`). Until they have enrolled, their session is **limited**: it can reach the enrolment endpoints and nothing else (`403` with `code: "mfa_setup_required"`). Gaining such a role later limits an already signed-in session immediately. Everyone else can opt in.
+- **Sign-in with a code:** a correct password returns `mfaRequired` + a 5-minute, single-use `mfaToken` (5 tries); `POST /v1/auth/mfa/verify` trades it plus a code for tokens.
+- **Step-up:** `require(permission, step_up=True)`. A person with two-factor on must have confirmed the session with a code in the last 10 minutes (`403`, `code: "mfa_step_up_required"`, then `POST /v1/auth/mfa/step-up`). Role grants and removals use it. A refresh carries the confirmation forward instead of renewing it.
+- **Encrypted secrets** (`app/core/crypto.py`): AES-256-GCM, keys derived with HKDF from a master key in `data/master.key` (owner-only, created on first use; set `TRUSTPUNCH_MASTER_KEY_FILE` to keep it elsewhere). The row's id is bound into the ciphertext, so a stolen secret can't be moved to another account.
+- **Audit log** (`app/modules/audit/`):
+  - Append-only: the database itself refuses UPDATE and DELETE (SQLite triggers now; revoked privileges on PostgreSQL).
+  - Each event stores the previous event's hash; `GET /v1/audit-events/verify` (and `app.cli audit-verify`) recomputes the whole chain and compares it with the stored head.
+  - Written in the **same transaction** as the change it records.
+  - Records who, what, object, address, user agent, request id. **Never secrets:** keys containing `password`, `token` or `secret` are refused, and a failed sign-in with an unknown username doesn't keep what was typed.
+  - Concurrent writers queue on the tenant's head row, so the chain can't fork (tested with 4 threads).
+  - Honest limit: it exposes edits, removals and truncation. Someone who can write the database and rewrites the whole chain *and* the head leaves no trace, so copy `app.cli audit-head` somewhere they can't reach.
+  - Events so far: sign-ins and failures (with reason), two-factor enrolment/use/lockout, refresh-token reuse, sign-out, password changes, account creation/disable, role grants/removals, session revocation.
+- **Sessions:** `GET /v1/me/sessions` (one entry per sign-in: where, when, whether it passed a code) and `DELETE /v1/me/sessions/{id}`. Someone else's sign-in looks like it doesn't exist.
+- **Reading the log:** `GET /v1/audit-events` (newest first, `limit`, `cursor`, `action`, `actorUserId`, `objectId`). Until events carry a site (Day 6) a site admin gets an empty list.
+- **Operator commands:** `mfa-setup <user>` (enrol at the terminal; recorded as the operator's action), `mfa-reset <user>` (lost phone *and* recovery codes; signs them out everywhere), `audit-verify`, `audit-head`.
+- **New dependencies:** `pyotp==2.12.2`, `cryptography==50.0.2`.
+- **Tests:** 1186 (93 new). I also broke the code on purpose in 9 ways (no replay protection, password resetting the lockout, no step-up, no limited session, challenge reuse, unchecked hashes, unchecked head, secrets allowed in the log, revoking anyone's session) and every one is caught.
 
-**Week 1 review:**
-- Run the nightly security workflow by hand.
-- Read the Schemathesis and ZAP reports and fix what they find.
+**Your admin account:** after this day your Day-3 admin (Admin L1) is in the limited state until it has two-factor. Step 1 of the commands below does that.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-05-mfa-audit
-cd backend && .venv/bin/alembic revision --autogenerate -m "0005 mfa and audit" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
-gh workflow run Security && gh run watch
-gh run download --name api-dast-reports --dir /tmp/tp-dast && open /tmp/tp-dast
+cd ~/Developer/work/trust_punch/backend
+.venv/bin/pip-compile --generate-hashes --allow-unsafe --strip-extras --output-file=requirements.txt requirements.in
+.venv/bin/pip-compile --generate-hashes --allow-unsafe --strip-extras --output-file=requirements-dev.txt requirements-dev.in
+.venv/bin/pip-sync requirements-dev.txt
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1186 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day05 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0005 (head)
+
+# 1. Two-factor for your admin: type the printed key into an authenticator app
+#    (1Password, Google Authenticator, Authy...), then the code it shows
+.venv/bin/python -m app.cli mfa-setup admin
+ls -l data/master.key                                          # expect: -rw-------
+#    BACK UP data/master.key somewhere safe (password manager). Lose it and
+#    everyone re-enrols their authenticator app. Never commit it (data/ is ignored).
+
+# 2. Keep a copy of the audit head somewhere the server's machine can't change
+.venv/bin/python -m app.cli audit-verify && .venv/bin/python -m app.cli audit-head
+
+.venv/bin/python scripts/export_openapi.py > ../docs/openapi.json
+cd ..
 ```
 
-**Conclusion:** admins use MFA; every security-relevant action is in a tamper-evident log; first dynamic scan reviewed.
+**Conclusion:**
+- Admins use two-factor, and a code can't be replayed or guessed around.
+- Sensitive actions need a fresh code.
+- Every security-relevant action lands in a log that shows tampering.
+- People can see and end their own sign-ins.
 
 ```bash
-git add backend/app/modules/auth backend/app/modules/audit backend/app/core backend/migrations/versions backend/tests docs/openapi.json
-git commit -m "feat(security): TOTP MFA with step-up, hash-chained append-only audit log"
-git push -u origin day-05-mfa-audit && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git add backend/app backend/migrations backend/tests backend/README.md backend/requirements.in \
+        backend/requirements.txt backend/requirements-dev.txt docs/openapi.json \
+        docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(security): TOTP two-factor with step-up, encrypted secrets, hash-chained append-only audit log, session list" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-05-mfa-audit
+gh pr create --fill --base main
+gh pr checks --watch
 ```
+
+**Then, once the pull request is merged: the week-1 review.** The slow scans (API fuzzing, OWASP ZAP, MobSF on the APK) normally run at night; run them now and read what they say.
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+
+gh workflow run Security --ref main
+sleep 10 && gh run watch "$(gh run list --workflow Security --limit 1 --json databaseId --jq '.[0].databaseId')"
+RUN=$(gh run list --workflow Security --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run download "$RUN" --name api-dast-reports --dir /tmp/tp-dast && open /tmp/tp-dast
+gh run download "$RUN" --name mobsf-report --dir /tmp/tp-mobsf && open /tmp/tp-mobsf
+```
+
+Read the ZAP report (`zap-report.html`), the Schemathesis output and the MobSF score, and note anything new in `docs/progress/`. **Known limit:** the nightly API scan signs in with a *device* token only, so it exercises the pairing and punch routes but gets "401" on every person-facing route. Giving it a signed-in admin (with a code) is planned for Day 23.
+
+Then start Day 6: `git switch -c day-06-org`.
+
 
 ---
 

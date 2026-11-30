@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from sqlalchemy import Connection, RowMapping
 
 from app.core.ids import new_id
+from app.modules.audit import service as audit
 from app.modules.users import service as users
 from app.rbac import policy
 from app.rbac.permissions import ASSIGNABLE_AT, RANK
@@ -48,6 +49,17 @@ class NotFound(RoleError):
 
 class LastAdmin(RoleError):
     pass
+
+
+def _who(conn: Connection, actor: Actor | None) -> dict[str, str | None]:
+    """The audit fields for whoever made a change: a person, or the operator."""
+    if actor is None:
+        return {"actor_user_id": None, "actor_label": "operator"}
+    person = users.get(conn, actor.user_id)
+    return {
+        "actor_user_id": actor.user_id,
+        "actor_label": person["username"] if person is not None else None,
+    }
 
 
 def actor_for(conn: Connection, user_id: str, tenant_id: str) -> Actor:
@@ -126,6 +138,15 @@ def grant(
             "created_at": datetime.now(UTC).isoformat(),
         },
     )
+    audit.record(
+        conn,
+        tenant_id,
+        "roles.granted",
+        **_who(conn, actor),
+        object_type="user",
+        object_id=target_user_id,
+        detail={"role": role, "scope_type": scope_type, "scope_id": scope_id or ""},
+    )
     conn.commit()
     return assignment_id
 
@@ -142,4 +163,17 @@ def revoke(
     if row["role"] == "admin_l1" and repo.count_role(conn, tenant_id, "admin_l1") <= 1:
         raise LastAdmin("the last Admin L1 can't be removed; grant the role to someone else first")
     repo.delete(conn, assignment_id)
+    audit.record(
+        conn,
+        tenant_id,
+        "roles.revoked",
+        **_who(conn, actor),
+        object_type="user",
+        object_id=user_id,
+        detail={
+            "role": row["role"],
+            "scope_type": row["scope_type"],
+            "scope_id": row["scope_id"],
+        },
+    )
     conn.commit()

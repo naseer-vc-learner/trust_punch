@@ -111,6 +111,11 @@ def reach(actor: Actor, permission: str) -> Reach:
     return Reach(tenant, frozenset(regions), frozenset(sites), frozenset(teams), own)
 
 
+def holds_any_role(actor: Actor, roles: frozenset[str]) -> bool:
+    """True if the actor holds any of [roles], at any scope."""
+    return any(g.role in roles for g in actor.grants)
+
+
 def permissions_of(actor: Actor) -> list[str]:
     """Every permission that reaches anything, sorted (for the app's UI)."""
     return sorted(p for p in MATRIX if has_permission(actor, p))

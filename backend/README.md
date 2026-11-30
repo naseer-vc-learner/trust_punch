@@ -138,6 +138,67 @@ The full matrix is `app/rbac/permissions.py`; `GET /v1/roles` returns it.
 - `GET /v1/me` lists your roles and permission codes, so the app can hide
   what you can't use. The server still checks every request.
 
+## Two-factor authentication
+
+Admin L1 and L2 must use an authenticator app; anyone else can opt in. Until
+an admin has set it up, their session can do nothing but set it up.
+
+```bash
+.venv/bin/python -m app.cli mfa-setup <username>   # at the server: type the printed key into the app
+.venv/bin/python -m app.cli mfa-reset <username>   # lost phone AND recovery codes: they set up again
+```
+
+Over the API (what the app does, from Day 9): `POST /v1/me/mfa/totp/setup`
+returns the secret and an `otpauth://` link; `POST /v1/me/mfa/totp/confirm`
+with a code turns it on and returns 10 one-time recovery codes (shown once).
+After that a sign-in is two steps: `POST /v1/auth/login` answers
+`{"mfaRequired": true, "mfaToken": ...}`, and `POST /v1/auth/mfa/verify` with
+the token and a code (or a recovery code) returns the tokens.
+
+- A code works once: the same one is refused even inside its 30 seconds.
+- 5 wrong codes in a row lock two-factor checks for 15 minutes, and a correct
+  password does not reset that count.
+- **Sensitive actions** (granting or removing a role, for now) need a code
+  from the last 10 minutes. The server answers `403` with
+  `"code": "mfa_step_up_required"`; the app sends a code to
+  `POST /v1/auth/mfa/step-up` and retries.
+- Other refusals carry a stable `code` too: `mfa_setup_required`,
+  `mfa_code_invalid`, `mfa_locked`, `mfa_challenge_invalid`.
+
+## The master key
+
+Two-factor secrets are stored encrypted (AES-256-GCM) with keys derived from
+one master key in `data/master.key` (or `TRUSTPUNCH_MASTER_KEY_FILE`). It is
+created on first use with owner-only permissions; the server refuses to use a
+key file other users can read. **Back it up apart from the database.** If it
+is lost, nothing encrypted with it can be read and people set up their
+authenticator apps again. Never commit it (`data/` is git-ignored). Face
+templates (Day 10) use the same key.
+
+## The audit log
+
+Every sign-in, failure, sign-out, password change, two-factor change, account
+change and role change is recorded in the same transaction as the change.
+
+```bash
+.venv/bin/python -m app.cli audit-verify   # recompute the whole chain
+.venv/bin/python -m app.cli audit-head     # newest number + hash: copy it somewhere safe
+```
+
+`GET /v1/audit-events` (needs `audit.read`) lists events, newest first, with
+`limit`, `cursor`, `action` (prefix), `actorUserId` and `objectId` filters;
+`GET /v1/audit-events/verify` checks the chain.
+
+- **Append-only:** the database refuses to change or delete an event.
+- **Tamper-evident:** each event includes the previous event's hash. An edited
+  or removed event, or events cut off the end, are found. Someone who can
+  write the database and rewrites the whole chain and the stored head leaves no
+  trace, which is why you keep a copy of `audit-head` elsewhere.
+- **No secrets:** passwords, tokens and codes are never written, and a failed
+  sign-in with an unknown username does not keep what was typed.
+- Each person can see and end their own sign-ins: `GET /v1/me/sessions`,
+  `DELETE /v1/me/sessions/{id}`.
+
 ## How the code is laid out
 
 ```
@@ -146,7 +207,8 @@ app/core/            config (TRUSTPUNCH_*), database + migrations, RFC 9457 erro
                      request ids, security headers, JSON access log
 app/modules/<name>/  router.py (HTTP) → service.py (rules) → repo.py (SQL)
                      deps.py: dependencies other modules may use
-migrations/          Alembic: 0001 = the schema before migrations, 0002 = tenants
+migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 users + sessions,
+                     0004 roles, 0005 two-factor + audit log
 ```
 
 Another module may import only a module's `service.py` or `deps.py`;

@@ -4,6 +4,8 @@
      "detail": "This phone is blocked", "requestId": "..."}
 
 `detail` is always a human-readable string (the phone shows it as-is).
+Some refusals add a stable `code` the app can act on without parsing text,
+e.g. "mfa_setup_required" or "mfa_step_up_required" (see ApiError).
 Validation errors add `errors`: where and what, never the rejected value
 itself, which could be someone's personal data. Unexpected failures return a
 bare 500 with the request id, never a stack trace.
@@ -46,6 +48,29 @@ def problem(
     return JSONResponse(body, status_code=status, headers=headers, media_type=PROBLEM_JSON)
 
 
+class ApiError(Exception):
+    """A refusal with a machine-readable `code` alongside the human `detail`."""
+
+    def __init__(
+        self,
+        status: int,
+        detail: str,
+        code: str,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+        self.code = code
+        self.headers = headers
+
+
+def _api_error(request: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, ApiError):
+        return _unexpected(request, exc)
+    return problem(exc.status, exc.detail, request, headers=exc.headers, code=exc.code)
+
+
 def _http_error(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, StarletteHTTPException):
         return _unexpected(request, exc)
@@ -73,6 +98,7 @@ def _unexpected(request: Request, exc: Exception) -> JSONResponse:
 
 
 def install(app: FastAPI) -> None:
+    app.add_exception_handler(ApiError, _api_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(Exception, _unexpected)

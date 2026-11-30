@@ -112,7 +112,7 @@ class TestDenyByDefault:
         found = route_access(app)
         # The walk must really see the routes (included routers too), or
         # "nothing unmarked" would mean nothing.
-        assert len(found) >= 15
+        assert len(found) >= 25
         assert unmarked_routes(app) == []
 
     def test_an_undeclared_route_stops_the_app_from_starting(self):
@@ -152,3 +152,9 @@ class TestDenyByDefault:
         assert "self" in kinds[("GET", "/v1/me")]
         assert "perm:roles.assign" in kinds[("POST", "/v1/users/{user_id}/roles")]
         assert "perm:users.read" in kinds[("GET", "/v1/users/{user_id}/roles")]
+        assert "perm:audit.read" in kinds[("GET", "/v1/audit-events")]
+        assert "perm:audit.read" in kinds[("GET", "/v1/audit-events/verify")]
+        assert "public" in kinds[("POST", "/v1/auth/mfa/verify")]
+        assert "self" in kinds[("POST", "/v1/auth/mfa/step-up")]
+        assert "self" in kinds[("POST", "/v1/me/mfa/totp/setup")]
+        assert "self" in kinds[("GET", "/v1/me/sessions")]
