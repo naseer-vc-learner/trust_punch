@@ -109,6 +109,16 @@ def site_ids(conn: Connection, project_id: str) -> list[str]:
     return repo.project_site_ids(conn, project_id)
 
 
+def project_visible(
+    conn: Connection, project_id: str, visible_sites: frozenset[str] | None
+) -> bool:
+    """Whether a project runs at any of [visible_sites] (None: every site, so
+    a company-wide reader sees it, even one that runs nowhere yet)."""
+    if visible_sites is None:
+        return True
+    return any(s in visible_sites for s in site_ids(conn, project_id))
+
+
 def list_projects(
     conn: Connection,
     tenant_id: str,

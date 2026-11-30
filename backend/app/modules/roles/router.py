@@ -15,6 +15,7 @@ from sqlalchemy import RowMapping
 from app.core.db import Conn
 from app.core.schemas import Strict
 from app.modules.auth.deps import CurrentUser
+from app.modules.employees import service as employees
 from app.modules.users import service as users
 from app.rbac.permissions import ASSIGNABLE_AT, MATRIX, RANK, ROLES
 from app.rbac.policy import Resource
@@ -85,8 +86,9 @@ def user_roles(
     user_id: Id, access: Annotated[Access, require("users.read")], conn: Conn
 ) -> list[Assignment]:
     _user_in_tenant(conn, access, user_id)
-    # Until people have sites and teams (Day 7) a user is reachable tenant-wide or as oneself.
-    access.check(Resource(access.principal.tenant_id, owner_user_id=user_id))
+    # A person sits where their employee works; an account with no employee is company-wide.
+    place = employees.user_resource(conn, access.principal.tenant_id, user_id)
+    access.check(place if place is not None else Resource(access.principal.tenant_id))
     return [_assignment(r) for r in service.assignments(conn, user_id)]
 
 

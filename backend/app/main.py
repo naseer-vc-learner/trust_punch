@@ -21,17 +21,20 @@ from app.core.access import verify_routes
 from app.core.config import VERSION, get_settings
 from app.core.db import dispose_engines, migrate
 from app.core.logging import configure_logging
+from app.modules.agencies.router import router as agencies_router
 from app.modules.attendance.router import router as attendance_router
 from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
 from app.modules.devices.router import admin_router as devices_admin_router
 from app.modules.devices.router import router as devices_router
+from app.modules.employees.router import router as employees_router
 from app.modules.health.router import router as health_router
 from app.modules.jobs.router import router as jobs_router
 from app.modules.mfa.router import router as mfa_router
 from app.modules.org.router import router as org_router
 from app.modules.roles.router import router as roles_router
 from app.modules.tenancy.router import router as tenancy_router
+from app.modules.users.router import router as users_router
 
 V1 = "/v1"
 # Served at both the old path and /v1 until the app moves (plan, Day 11).
@@ -70,6 +73,9 @@ def create_app() -> FastAPI:
     app.include_router(org_router, prefix=V1)
     app.include_router(jobs_router, prefix=V1)
     app.include_router(devices_admin_router, prefix=V1)
+    app.include_router(agencies_router, prefix=V1)
+    app.include_router(employees_router, prefix=V1)
+    app.include_router(users_router, prefix=V1)
     for router in _LEGACY_ROUTERS:
         app.include_router(router, prefix=V1)
         app.include_router(router, include_in_schema=False)
