@@ -95,6 +95,12 @@ def scope_resource(conn: Connection, tenant_id: str, scope_type: str, scope_id: 
     return Resource(tenant_id)
 
 
+def is_last_admin(conn: Connection, tenant_id: str, user_id: str) -> bool:
+    """Whether this account holds Admin L1 and is the only one who does."""
+    holds = any(r["role"] == "admin_l1" for r in repo.for_user(conn, user_id))
+    return holds and repo.count_role(conn, tenant_id, "admin_l1") <= 1
+
+
 def in_use(conn: Connection, scope_type: str, scope_id: str) -> bool:
     """Whether any role is still granted at this region, site or team."""
     return repo.count_at_scope(conn, scope_type, scope_id) > 0

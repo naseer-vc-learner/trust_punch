@@ -450,13 +450,13 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | CRUD | `/v1/sites/{id}/geofences` | Circle (centre, radius, max GPS accuracy) per site / zone | `geofences.manage` | Built → D-6 |
 | CRUD | `/v1/teams` · `/v1/departments` | Teams, departments | `users.create` | Built → D-6 |
 | CRUD | `/v1/projects` · `/v1/projects/{id}/jobs` | Projects and their jobs (activities, cost codes, QR value) | `jobs.manage` | Built → D-6 |
-| CRUD | `/v1/users` | Sign-in accounts | `users.*` | D-7 |
+| CRUD | `/v1/users` | Sign-in accounts (list, create, change, disable / enable) | `users.*` | Built → D-7 |
 | POST / DELETE | `/v1/users/{id}/roles` | Assign / remove a role with its scope | `roles.assign` | D-7 |
-| CRUD | `/v1/employees` | Employee records (code, name, type, agency, team, sites) | `users.*` | D-7 |
-| POST / DELETE | `/v1/employees/{id}/assignments` | Project + role + job assignments | `users.update` | D-7 |
-| POST | `/v1/employees/{id}/deactivate` | Leaver: stops punching, starts retention clock | `users.deactivate` | D-7 |
-| CRUD | `/v1/agencies` | Contractor agencies, headcount cap | `users.create` | D-7 |
-| CRUD | `/v1/agencies/{id}/documents` | Agency documents with expiry date (metadata; file in V1) | `users.update` | D-7 |
+| CRUD | `/v1/employees` | Employee records (code, name, type, agency, department, team, home site) | `users.*` | Built → D-7 |
+| POST / DELETE | `/v1/employees/{id}/assignments` | Project + role + job assignments | `users.update` | Built → D-7 |
+| POST | `/v1/employees/{id}/deactivate` | Leaver: stops punching, disables the account, starts retention clock | `users.deactivate` | Built → D-7 |
+| CRUD | `/v1/agencies` | Contractor agencies, headcount cap | `users.create` | Built → D-7 |
+| CRUD | `/v1/agencies/{id}/documents` | Agency documents with expiry date (metadata; file in V1) | `users.update` | Built → D-7 |
 | POST | `/v1/employees/{id}/consents` · GET | Face / location consent records (text version, time, device) | `face.enroll` / O | D-10 |
 | POST | `/v1/employees/{id}/face-templates` | Upload encrypted embedding(s) (consent id required) | `face.enroll` | D-10 |
 | DELETE | `/v1/employees/{id}/face-templates` | Delete all templates | `face.delete` | D-10 |
@@ -1201,7 +1201,7 @@ git switch main && git pull --ff-only
 - **Limits until Day 6/7:**
   - ~~Region, site and team ids are not checked against real org records yet.~~ Fixed on Day 6.
   - ~~A region grant doesn't yet reach the sites inside it.~~ Fixed on Day 6.
-  - People don't have sites or teams yet, so managers reach users only tenant-wide (Day 7).
+  - ~~People don't have sites or teams yet, so managers reach users only tenant-wide.~~ Fixed on Day 7.
 
 **Commands**
 
@@ -1404,31 +1404,80 @@ Only after it says MERGED: `git switch -c day-07-employees`.
 
 ### Day 7 — Employees, users, role assignment, contractor agencies
 
-**Build**
-- **Employees:**
-  - Employee records with assignments (project, role, job), the same model as the app's `Worker.assignments`.
-  - Deactivation for leavers.
-- **Users and roles:**
-  - The link between user and employee.
-  - Role assignment with the rank rule (no self-assignment, no equal or higher rank).
-- **Agencies:** `headcount_cap` enforced when adding a contractor; documents with expiry dates.
-- `PATCH /v1/me` allows only the phone number and photo.
+**Built** (written and verified; you run the commands below):
+- **Employees** (`app/modules/employees/`): `/v1/employees` (list with filters and search, create, change), `deactivate` / `reactivate`, and `/v1/employees/{id}/assignments` (project + role + optional job, one per project, as the app's `Worker.assignments`).
+  - An employee is `employee` or `contractor` (fixed once made, like the code). Where they work is a **home site** and optionally a **team** of that site; naming a team alone moves them to the team's site, moving the site drops a team that works elsewhere. Someone with no site is company-wide.
+  - **Who sees whom:** a site admin the people at their site, a region admin the region's, a team manager their team, a person only themselves. Out of reach looks like "not found".
+  - **Nobody changes their own record:** changes are judged on where the person works, never on "it's me", so staff can't move or promote themselves.
+  - A **leaver** (`deactivate`) keeps the record, gets a leaving day, and the linked account is switched off at once. Reactivating does not switch the account back on. You can't deactivate yourself or the last Admin L1.
+  - Teams and departments that still have people can't be deleted (409).
+- **Contractor agencies** (`app/modules/agencies/`): `/v1/agencies` with a **headcount cap** on active contractors, and `/v1/agencies/{id}/documents` (licence, insurance, contract, certificate, other; title, reference, expiry day). `GET /v1/agency-documents?withinDays=30` lists what is expired or running out.
+  - Adding, reactivating or moving a contractor over the cap is refused (`409 headcount_cap_reached`); the cap can't be set below the number already active. The agency's row is locked before counting, so two people adding at once can't both take the last place.
+  - A document runs out at the end of its expiry day (`valid` / `expiring` within 30 days / `expired` / `no_expiry`). The server reports this; it does not stop a contractor working.
+  - Anyone whose `users.read` reaches a place can read agencies (a site admin has to pick one); changing them is for company-wide roles.
+- **Accounts** (`/v1/users`): list, create, change, `disable`, `enable`. An account sits where its employee sits; one with no employee is company-wide. Making one for an employee needs the right over that employee.
+  - **First password:** the creator chooses it, so the person **must change it before doing anything else**: every other call answers `403 password_change_required` until `POST /v1/me/password`. (The server doesn't send invitations yet.)
+  - Disabling ends every session at once; you can't disable yourself or the last Admin L1.
+  - `GET /v1/users/{id}/roles` now follows the person's place (a Day-4 limit).
+- **`PATCH /v1/me`:** the person's own phone number and nothing else; `GET /v1/me` now shows `phone`, `employeeId` and `passwordChangeRequired`. The number never goes into the audit log.
+- **Audit:** every change carries the person's site, so site admins read the trail for their own people.
+- **Database (migration 0007):** agencies, agency_documents, employees, employee_assignments; users gain `phone` and `must_change_password` (0 for everyone existing, so nobody is locked out by the upgrade).
+- **Small things:** `core/svc.py` (shared service helpers), phone and day field types, `roles.is_last_admin`.
+- **Tests:** 1464 (106 new): agencies 28, employees 52, accounts and `/me` 24, migration 2, plus the route-gating list. I also broke the code on purpose in 12 ways (cap off, cap lowered below headcount, a document expiring a day early, a site admin seeing everyone, people editing their own record, moving people to any site, a leaver keeping their account, deactivating yourself, no forced password change, disabling the last admin, the user list showing everyone, a team alone not moving the site). 11 were caught at once; one was hidden by the last-admin rule, so there is now a test with two admins. All 12 are caught.
+- **Checked end to end:** the phone's real-server test passes; the OpenAPI copy and both lock files match what CI regenerates (no new packages).
+
+**Honest limits**
+- **No photo yet:** `PATCH /v1/me` takes the phone only. A photo needs file storage; it comes with face enrolment (Day 10).
+- **Agency documents are metadata only;** the file itself is V1. Expiry is judged on the server's UTC date, not each site's.
+- **Accounts have no invitation flow:** whoever makes one hands over the first password. Email or SMS invitations are V1.
+- **Role grants stay when someone leaves.** The account is disabled, so they do nothing; remove the roles too if the account is ever re-enabled.
+- **Accounts made before today** (your admin) are not linked to an employee, so only company-wide roles reach them.
+- The headcount cap is serialised by a row lock; it is tested one request at a time, not with parallel requests. PostgreSQL (later) uses a true row lock.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-07-people
-cd backend && .venv/bin/alembic revision --autogenerate -m "0007 employees agencies" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
+cd ~/Developer/work/trust_punch
+git switch -c day-07-employees                                 # the work is uncommitted on main; it comes with you
+cd backend
+git branch --show-current                                      # expect: day-07-employees
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1464 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day07 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0007 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
 ```
 
-**Conclusion:** people, contractors and roles are managed on the server, with privilege escalation blocked and tested.
+**Conclusion:**
+- People, contractors and their accounts are managed on the server, each role seeing and changing only its own.
+- Contractor agencies are capped, and lapsing documents are visible before they matter.
+- Leavers lose access at once; new accounts must be made the person's own before use.
 
 ```bash
-git add backend/app/modules/employees backend/app/modules/agencies backend/app/modules/users backend/migrations/versions backend/tests docs/openapi.json
-git commit -m "feat(people): employees with assignments, agencies with caps and document expiry, safe role assignment"
-git push -u origin day-07-people && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git add backend/app backend/migrations backend/tests backend/README.md docs/openapi.json \
+        docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(people): employees and contractors with assignments, agencies with headcount cap and document expiry, accounts with forced first-password change, own phone" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-07-employees
+gh pr create --fill --base main
+gh pr checks --watch
 ```
+
+**Then, only when every required check shows pass** (the backend job and "Phone code against a real server" are the slow ones):
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Then start Day 8 only after it says MERGED: `git switch -c day-08-shifts`.
+
+---
 
 ### Day 8 — Shifts, assignments, weekly offs, holidays
 

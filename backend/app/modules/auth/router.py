@@ -6,6 +6,7 @@ POST   /v1/auth/mfa/step-up  confirm this session with a code (for sensitive act
 POST   /v1/auth/refresh      refresh token -> new tokens (the old one is spent)
 POST   /v1/auth/logout       end this session (?everywhere=true: all of them)
 GET    /v1/me                who am I, my roles, the permission codes I hold
+PATCH  /v1/me                change my phone number (only that)
 POST   /v1/me/password       change password (needs the current one)
 GET    /v1/me/sessions       where I'm signed in
 DELETE /v1/me/sessions/{id}  sign one of those out
@@ -20,7 +21,9 @@ from app.core.access import public
 from app.core.config import DEFAULT_TENANT_ID
 from app.core.db import Conn
 from app.core.errors import ApiError
-from app.core.schemas import Strict
+from app.core.schemas import Phone, Strict
+from app.modules.audit import service as audit
+from app.modules.employees import service as employees
 from app.modules.mfa import service as mfa
 from app.modules.roles import service as roles
 from app.modules.users import service as users
@@ -93,6 +96,16 @@ class Me(Identity):
     mfaEnabled: bool
     # True: this role must set up two-factor before it can do anything else.
     mfaSetupRequired: bool
+    # True: someone else chose this password; change it (POST /v1/me/password) before anything else.
+    passwordChangeRequired: bool
+    phone: str | None
+    # The employee record this account belongs to, if any.
+    employeeId: str | None
+
+
+class MeUpdate(Strict):
+    # E.164 style: an optional + and 7-15 digits. null removes it.
+    phone: Phone | None
 
 
 class LoginResponse(BaseModel):
@@ -220,6 +233,8 @@ def logout(
 def me(user: CurrentUser, conn: Conn) -> Me:
     actor = roles.actor_for(conn, user.user_id, user.tenant_id)
     setup_required = mfa.setup_required(conn, user.user_id, actor)
+    account = users.get(conn, user.user_id)
+    person = employees.for_user(conn, user.tenant_id, user.user_id)
     return Me(
         **_identity(user).model_dump(),
         roles=[
@@ -228,7 +243,29 @@ def me(user: CurrentUser, conn: Conn) -> Me:
         permissions=[] if setup_required else policy.permissions_of(actor),
         mfaEnabled=mfa.is_enabled(conn, user.user_id),
         mfaSetupRequired=setup_required,
+        passwordChangeRequired=bool(account and users.password_change_required(account)),
+        phone=account["phone"] if account else None,
+        employeeId=person["id"] if person else None,
     )
+
+
+@router.patch("/me", response_model=Me)
+def update_me(body: MeUpdate, user: CurrentUser, conn: Conn) -> Me:
+    """What a person may change about themselves: their phone number, and
+    nothing else (name, roles and place are for the people who manage them)."""
+    users.set_phone(conn, user.user_id, body.phone)
+    audit.record(
+        conn,
+        user.tenant_id,
+        "users.phone_changed",
+        actor_user_id=user.user_id,
+        actor_label=user.username,
+        object_type="user",
+        object_id=user.user_id,
+        detail={"cleared": body.phone is None},  # never the number itself
+    )
+    conn.commit()
+    return me(user, conn)
 
 
 @router.post("/me/password", status_code=204)

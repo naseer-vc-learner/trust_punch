@@ -188,6 +188,33 @@ projects are archived, not deleted. Lists take `limit` and `cursor` and return
 Phones are paired from the API too: `POST /v1/pair-codes` (optionally with a
 `siteId`), `GET /v1/devices`, `POST /v1/devices/{id}/block` and `/unblock`.
 
+## People: employees, contractors, accounts
+
+An **employee** is someone who punches (staff, or a contractor supplied by an
+agency). A sign-in **account** (`/v1/users`) is separate: most workers have none,
+and an admin may have no employee record. When both exist they are linked, one
+to one, and the account sits where its employee sits, so a site admin reaches
+the accounts of the people at their site.
+
+- `/v1/employees` (list with `siteId`, `teamId`, `agencyId`, `type`, `status`,
+  `q`; create; change; `deactivate` and `reactivate`) and
+  `/v1/employees/{id}/assignments` (project + role + optional job).
+- `/v1/agencies` (a `headcountCap` on active contractors) and
+  `/v1/agencies/{id}/documents` (kind, title, reference, `expiresOn`);
+  `GET /v1/agency-documents` lists what is expired or runs out within
+  `withinDays` (default 30).
+- `/v1/users` (list, create, change, `disable`, `enable`). An account made for
+  someone has a first password chosen by whoever made it; until the person
+  changes it (`POST /v1/me/password`) every other call answers 403
+  `password_change_required`. Accounts for employees need a right over that
+  employee; accounts for nobody in particular are for company-wide roles.
+- `PATCH /v1/me` changes the person's own phone number and nothing else.
+
+A leaver (`deactivate`) keeps their record, gets a leaving day, and the linked
+account is switched off at once. Reactivating a person does **not** switch the
+account back on; use `POST /v1/users/{id}/enable`. Nobody can deactivate or
+disable themselves, or the last Admin L1.
+
 ## The audit log
 
 Every sign-in, failure, sign-out, password change, two-factor change, account
@@ -223,7 +250,8 @@ app/modules/<name>/  router.py (HTTP) → service.py (rules) → repo.py (SQL)
                      deps.py: dependencies other modules may use
 migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 users + sessions,
                      0004 roles, 0005 two-factor + audit log,
-                     0006 org structure, projects/jobs, device sites
+                     0006 org structure, projects/jobs, device sites,
+                     0007 employees, agencies, account phone + forced password change
 ```
 
 Another module may import only a module's `service.py` or `deps.py`;

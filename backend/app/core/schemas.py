@@ -1,5 +1,7 @@
 """Base models and field types shared by every module's request and response bodies."""
 
+import re
+from datetime import date
 from typing import Annotated, Any, Generic, TypeVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -41,6 +43,23 @@ def _lower(value: Any) -> Any:
     return value.strip().lower() if isinstance(value, str) else value
 
 
+def _phone(value: Any) -> Any:
+    """Keeps a leading + and the digits: "+971 50-123 4567" -> "+971501234567"."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not re.fullmatch(r"\+?[0-9 ()\-.]{6,24}", text):
+        return text  # the pattern below refuses it with the usual message
+    return ("+" if text.startswith("+") else "") + "".join(c for c in text if c.isdigit())
+
+
+def _day(value: str) -> str:
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise ValueError("not a real date; use YYYY-MM-DD") from None
+
+
 def _timezone(value: str) -> str:
     try:
         ZoneInfo(value)
@@ -76,3 +95,11 @@ Locale = Annotated[
 TimeZone = Annotated[str, StringConstraints(max_length=64), AfterValidator(_timezone)]
 Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
+# A phone number, stored as an optional + and digits only (7-15 digits, as E.164).
+Phone = Annotated[
+    str,
+    BeforeValidator(_phone),
+    StringConstraints(pattern=r"^\+?[0-9]{7,15}$"),
+]
+# A calendar day, YYYY-MM-DD, that really exists.
+Day = Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}$"), AfterValidator(_day)]
