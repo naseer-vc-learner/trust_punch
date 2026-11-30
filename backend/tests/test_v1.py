@@ -4,19 +4,14 @@ from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
 
-from app.core.db import connect
 from app.main import app, create_app
-from app.modules.devices.service import new_pair_code
+from tests.helpers import pair_code
 
 client = TestClient(app)
 
 
 def _code() -> str:
-    conn = connect()
-    try:
-        return new_pair_code(conn)
-    finally:
-        conn.close()
+    return pair_code()
 
 
 def _pair(path: str = "/v1/devices/pair") -> str:

@@ -112,7 +112,7 @@ class TestDenyByDefault:
         found = route_access(app)
         # The walk must really see the routes (included routers too), or
         # "nothing unmarked" would mean nothing.
-        assert len(found) >= 15
+        assert len(found) >= 25
         assert unmarked_routes(app) == []
 
     def test_an_undeclared_route_stops_the_app_from_starting(self):
@@ -152,3 +152,82 @@ class TestDenyByDefault:
         assert "self" in kinds[("GET", "/v1/me")]
         assert "perm:roles.assign" in kinds[("POST", "/v1/users/{user_id}/roles")]
         assert "perm:users.read" in kinds[("GET", "/v1/users/{user_id}/roles")]
+        assert "perm:audit.read" in kinds[("GET", "/v1/audit-events")]
+        assert "perm:audit.read" in kinds[("GET", "/v1/audit-events/verify")]
+        assert "public" in kinds[("POST", "/v1/auth/mfa/verify")]
+        assert "self" in kinds[("POST", "/v1/auth/mfa/step-up")]
+        assert "self" in kinds[("POST", "/v1/me/mfa/totp/setup")]
+        assert "self" in kinds[("GET", "/v1/me/sessions")]
+        assert "self" in kinds[("PATCH", "/v1/me")]
+
+
+class TestDayOneRoutesAreGated:
+    """The structure, project and device routes each name the permission they need."""
+
+    EXPECTED = {
+        ("GET", "/v1/tenant"): "tenant.read",
+        ("PATCH", "/v1/tenant"): "tenant.update",
+        ("GET", "/v1/regions"): "sites.read",
+        ("POST", "/v1/regions"): "sites.create",
+        ("PATCH", "/v1/regions/{region_id}"): "sites.update",
+        ("DELETE", "/v1/regions/{region_id}"): "sites.delete",
+        ("GET", "/v1/sites"): "sites.read",
+        ("POST", "/v1/sites"): "sites.create",
+        ("PATCH", "/v1/sites/{site_id}"): "sites.update",
+        ("DELETE", "/v1/sites/{site_id}"): "sites.delete",
+        ("POST", "/v1/sites/{site_id}/geofences"): "geofences.manage",
+        ("GET", "/v1/teams"): "users.read",
+        ("POST", "/v1/teams"): "users.create",
+        ("GET", "/v1/departments"): "users.read",
+        ("POST", "/v1/departments"): "users.create",
+        ("GET", "/v1/projects"): "jobs.read",
+        ("POST", "/v1/projects"): "jobs.manage",
+        ("POST", "/v1/projects/{project_id}/sites"): "jobs.manage",
+        ("GET", "/v1/projects/{project_id}/jobs"): "jobs.read",
+        ("POST", "/v1/projects/{project_id}/jobs"): "jobs.manage",
+        ("POST", "/v1/pair-codes"): "kiosks.manage",
+        ("GET", "/v1/devices"): "devices.block",
+        ("POST", "/v1/devices/{device_id}/block"): "devices.block",
+        ("POST", "/v1/devices/{device_id}/unblock"): "devices.block",
+        # Day 7
+        ("GET", "/v1/employees"): "users.read",
+        ("POST", "/v1/employees"): "users.create",
+        ("GET", "/v1/employees/{employee_id}"): "users.read",
+        ("PATCH", "/v1/employees/{employee_id}"): "users.update",
+        ("POST", "/v1/employees/{employee_id}/deactivate"): "users.deactivate",
+        ("POST", "/v1/employees/{employee_id}/reactivate"): "users.deactivate",
+        ("GET", "/v1/employees/{employee_id}/assignments"): "users.read",
+        ("POST", "/v1/employees/{employee_id}/assignments"): "users.update",
+        ("PATCH", "/v1/employees/{employee_id}/assignments/{assignment_id}"): "users.update",
+        ("DELETE", "/v1/employees/{employee_id}/assignments/{assignment_id}"): "users.update",
+        ("GET", "/v1/agencies"): "users.read",
+        ("POST", "/v1/agencies"): "users.create",
+        ("PATCH", "/v1/agencies/{agency_id}"): "users.create",
+        ("DELETE", "/v1/agencies/{agency_id}"): "users.create",
+        ("GET", "/v1/agencies/{agency_id}/documents"): "users.read",
+        ("POST", "/v1/agencies/{agency_id}/documents"): "users.update",
+        ("DELETE", "/v1/agencies/{agency_id}/documents/{document_id}"): "users.update",
+        ("GET", "/v1/agency-documents"): "users.read",
+        ("GET", "/v1/users"): "users.read",
+        ("POST", "/v1/users"): "users.create",
+        ("GET", "/v1/users/{user_id}"): "users.read",
+        ("PATCH", "/v1/users/{user_id}"): "users.update",
+        ("POST", "/v1/users/{user_id}/disable"): "users.deactivate",
+        ("POST", "/v1/users/{user_id}/enable"): "users.deactivate",
+    }
+
+    def test_each_route_needs_the_permission_it_should(self):
+        kinds = {(r.methods[0], r.path): r.kinds for r in route_access(create_app())}
+        for route, permission in self.EXPECTED.items():
+            assert route in kinds, f"{route} is not served"
+            assert f"perm:{permission}" in kinds[route], route
+
+    def test_nothing_under_the_new_paths_is_public(self):
+        prefixes = (
+            "/v1/tenant", "/v1/regions", "/v1/sites", "/v1/teams", "/v1/departments",
+            "/v1/projects", "/v1/pair-codes", "/v1/employees", "/v1/agencies", "/v1/agency-documents",
+            "/v1/users",
+        )  # fmt: skip
+        for r in route_access(create_app()):
+            if r.path.startswith(prefixes) or r.path.startswith("/v1/devices/{"):
+                assert "public" not in r.kinds, (r.methods, r.path)

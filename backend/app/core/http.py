@@ -5,6 +5,8 @@
   error bodies, so a phone's error can be matched to the server's log line.
 - Adds security headers. The API serves JSON only, so the policy is "nothing
   may load, frame or sniff"; the debug-only /docs page is the one exception.
+- Records who is asking (address, user agent, request id) for the audit log
+  (app.core.context); the user agent is cut to 200 characters.
 - Writes one access-log line per request: method, route template, status,
   duration. Nothing from the path values, query, headers or body.
 """
@@ -17,6 +19,7 @@ import uuid
 from fastapi import FastAPI, Request
 from starlette.responses import Response
 
+from . import context
 from .config import get_settings
 from .errors import problem
 
@@ -41,13 +44,24 @@ def install(app: FastAPI) -> None:
         incoming = request.headers.get("x-request-id", "")
         request_id = incoming if _REQUEST_ID.match(incoming) else uuid.uuid4().hex
         request.state.request_id = request_id
+        user_agent = (request.headers.get("user-agent") or "").strip()[:200] or None
+        token = context.set_current(
+            context.RequestInfo(
+                ip=request.client.host if request.client else None,
+                user_agent=user_agent,
+                request_id=request_id,
+            )
+        )
 
         length = request.headers.get("content-length")
         limit = get_settings().max_body_bytes
-        if length is not None and (not length.isdigit() or int(length) > limit):
-            response: Response = problem(413, "Request too large", request)
-        else:
-            response = await call_next(request)
+        try:
+            if length is not None and (not length.isdigit() or int(length) > limit):
+                response: Response = problem(413, "Request too large", request)
+            else:
+                response = await call_next(request)
+        finally:
+            context.reset(token)
 
         response.headers["X-Request-ID"] = request_id
         for name, value in SECURITY_HEADERS.items():
