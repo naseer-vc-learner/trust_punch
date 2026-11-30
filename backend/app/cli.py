@@ -11,6 +11,10 @@
     .venv/bin/python -m app.cli enable-user <username>
     .venv/bin/python -m app.cli grant-role <username> <role> [--scope-type site --scope-id <id>]
     .venv/bin/python -m app.cli roles <username>          # what someone holds
+    .venv/bin/python -m app.cli mfa-setup <username>      # set up two-factor here, at the terminal
+    .venv/bin/python -m app.cli mfa-reset <username>      # lost phone AND recovery codes
+    .venv/bin/python -m app.cli audit-verify              # recompute the audit chain
+    .venv/bin/python -m app.cli audit-head                # newest audit seq + hash, to copy elsewhere
 
 Every command first brings the database up to date. Passwords are always
 asked for interactively, never taken as arguments (they would end up in the
@@ -26,7 +30,10 @@ from datetime import date, datetime, timedelta
 from app.core.config import DEFAULT_TENANT_ID
 from app.core.db import connect, engine, migrate
 from app.modules.attendance import service as attendance
+from app.modules.audit import service as audit
+from app.modules.auth import service as auth
 from app.modules.devices import service as devices
+from app.modules.mfa import service as mfa
 from app.modules.roles import service as roles
 from app.modules.users import service as users
 from app.rbac.permissions import ROLES
@@ -51,6 +58,7 @@ def _create_admin(username: str, display_name: str | None) -> int:
         conn.commit()
         roles.grant(conn, None, DEFAULT_TENANT_ID, user_id, "admin_l1", "tenant", None)
     print(f"Created user {users.normalise_username(username)} ({user_id}) as admin_l1.")
+    print(f"Admin accounts must use two-factor. Set it up now: mfa-setup {username}")
     return 0
 
 
@@ -66,6 +74,70 @@ def _grant_role(username: str, role: str, scope_type: str, scope_id: str | None)
             print(f"Not granted: {e}", file=sys.stderr)
             return 1
     print(f"{user['username']} now holds {role} ({scope_type}{' ' + scope_id if scope_id else ''})")
+    return 0
+
+
+def _mfa_setup(username: str) -> int:
+    """Walks the operator through enrolling someone's authenticator app."""
+    with engine().connect() as conn:
+        user = users.find(conn, DEFAULT_TENANT_ID, username)
+        if user is None:
+            print("No such user", file=sys.stderr)
+            return 1
+        try:
+            setup = mfa.begin_setup(conn, user["id"], user["tenant_id"], user["username"])
+        except mfa.AlreadyEnrolled:
+            print("Two-factor is already on. To start over: mfa-reset " + username, file=sys.stderr)
+            return 1
+        grouped = " ".join(setup.secret[i : i + 4] for i in range(0, len(setup.secret), 4))
+        print(f"\nIn the authenticator app, add an account by typing this key:\n\n  {grouped}\n")
+        print(f"  account: {setup.account}   issuer: {setup.issuer}   (time-based, 6 digits)\n")
+        try:
+            code = input("Code the app now shows: ")
+            codes = mfa.confirm_setup(
+                conn, user["id"], user["tenant_id"], code, user["username"], by_operator=True
+            )
+        except mfa.BadCode:
+            print(
+                "That code is not right; nothing was turned on. Run the command again.",
+                file=sys.stderr,
+            )
+            return 1
+    print("\nTwo-factor is on. Recovery codes, shown only now, each works once;")
+    print("keep them somewhere safe and apart from the phone:\n")
+    for c in codes:
+        print(f"  {c}")
+    print()
+    return 0
+
+
+def _mfa_reset(username: str) -> int:
+    with engine().connect() as conn:
+        user = users.find(conn, DEFAULT_TENANT_ID, username)
+        if user is None:
+            print("No such user", file=sys.stderr)
+            return 1
+        mfa.reset(conn, user["id"], user["tenant_id"], "operator")
+        auth.end_all_sessions(conn, user["id"], "mfa_reset")
+    print(f"Two-factor removed for {user['username']} and they are signed out everywhere.")
+    print("They set it up again at their next sign-in.")
+    return 0
+
+
+def _audit_verify() -> int:
+    with engine().connect() as conn:
+        v = audit.verify(conn, DEFAULT_TENANT_ID)
+    if v.valid:
+        print(f"Audit chain OK: {v.events} events, head #{v.head_seq} {v.head_hash}")
+        return 0
+    print(f"AUDIT CHAIN BROKEN at event #{v.problem_seq}: {v.problem}", file=sys.stderr)
+    return 2
+
+
+def _audit_head() -> int:
+    with engine().connect() as conn:
+        seq, head_hash = audit.head(conn, DEFAULT_TENANT_ID)
+    print(f"#{seq} {head_hash}")
     return 0
 
 
@@ -108,7 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     admin = sub.add_parser("create-admin")
     admin.add_argument("--username", required=True)
     admin.add_argument("--display-name")
-    for name in ("disable-user", "enable-user", "roles"):
+    sub.add_parser("audit-verify")
+    sub.add_parser("audit-head")
+    for name in ("disable-user", "enable-user", "roles", "mfa-reset", "mfa-setup"):
         sub.add_parser(name).add_argument("username")
     grant_p = sub.add_parser("grant-role")
     grant_p.add_argument("username")
@@ -131,6 +205,14 @@ def main(argv: list[str] | None = None) -> int:
         return _grant_role(args.username, args.role, args.scope_type, args.scope_id)
     if args.command == "roles":
         return _show_roles(args.username)
+    if args.command == "mfa-setup":
+        return _mfa_setup(args.username)
+    if args.command == "mfa-reset":
+        return _mfa_reset(args.username)
+    if args.command == "audit-verify":
+        return _audit_verify()
+    if args.command == "audit-head":
+        return _audit_head()
 
     conn = connect()
     try:

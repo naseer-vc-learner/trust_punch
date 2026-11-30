@@ -78,3 +78,40 @@ def test_new_rows_belong_to_the_default_tenant(tmp_path):
     )
     assert conn.execute("SELECT tenant_id FROM pair_codes").fetchone()[0] == DEFAULT_TENANT
     conn.close()
+
+
+def test_a_day_four_database_upgrades_in_place(tmp_path):
+    """Your real database: signed-in sessions and users from before Day 5 keep
+    working, gain empty new columns, and get an audit chain to start from."""
+    from alembic import command
+
+    from app.core.db import _alembic_config
+
+    path = str(tmp_path / "day4.db")
+    command.upgrade(_alembic_config(path), "0004")
+    db = sqlite3.connect(path)
+    db.execute(
+        "INSERT INTO users (id, tenant_id, username, display_name, password_hash,"
+        " password_changed_at, created_at, updated_at) VALUES"
+        " ('u1', ?, 'asha', 'Asha', '$argon2id$x', 't', 't', 't')",
+        (DEFAULT_TENANT,),
+    )
+    db.execute(
+        "INSERT INTO sessions (id, tenant_id, user_id, family_id, access_hash,"
+        " access_expires_at, refresh_hash, refresh_expires_at, created_at) VALUES"
+        " ('s1', ?, 'u1', 'f1', 'a', 't', 'r', 't', 't')",
+        (DEFAULT_TENANT,),
+    )
+    db.commit()
+
+    migrate(path)
+
+    session = db.execute(
+        "SELECT user_id, ip, user_agent, mfa_verified_at, family_started_at FROM sessions"
+    ).fetchone()
+    assert tuple(session) == ("u1", None, None, None, None)
+    assert db.execute("SELECT seq, last_hash FROM audit_heads").fetchall() == [(0, "0" * 64)]
+    triggers = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    assert triggers == {"audit_events_no_update", "audit_events_no_delete"}
+    current, head = schema_status(path)
+    assert current == head

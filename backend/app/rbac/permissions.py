@@ -32,6 +32,10 @@ RANK: dict[str, int] = {
 }
 ROLES = tuple(RANK)
 
+# Holders of these roles must use two-factor authentication: until they have
+# enrolled, their sessions can reach nothing but the enrolment endpoints.
+MFA_REQUIRED_ROLES = frozenset({"admin_l1", "admin_l2"})
+
 # The letter of each role's own scope, and the scope types it can be assigned at.
 HOME: dict[str, str] = {
     "admin_l1": "T",
