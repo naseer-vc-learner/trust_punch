@@ -105,10 +105,38 @@ location the punch belongs to: only the worker's own projects count
 (`canPunchAt`), and where several share the place the shift decides; it
 refuses when none is theirs. Then `planAt(worker, site)` decides what is
 legal next, and any automatic check-out (and shift-handover check-in) to
-record first. If only one action is possible it happens without
-asking; only a worker already on the clock at this location is offered a
-choice (finish vs break). `runPunch()` plans again at save time and writes the
-automatic check-out and the punch together (`recordPunch`).
+record first. **The worker chooses before the scan** (`PunchButton`): own
+phone shows buttons for its owner's status (start / finish + break / back to
+work + finish); the gate phone shows **IN / OUT** and **BREAK**.
+`PunchPlan.resolve` turns the button into the punch (BREAK before checking in
+is refused), and `allows` also lets a worker finish straight from a break.
+`runPunch()` plans again at save time and writes the automatic check-out and
+the punch together (`recordPunch`).
+
+The face is matched from the **most frontal open-eyed frame of the liveness
+challenge itself** (same ML Kit tracking id), not a separate photo:
+`embedFromFrame` turns the camera frame upright, crops and makes the selfie
+in a background isolate. `FramePicker` keeps the frame and, once liveness
+passes, only that tracked face counts; if the challenge ended without a
+frontal frame (a quick double blink), the screen watches up to 0.5 s more
+(`frontalWait`) before falling back. The camera (and the model) start
+opening during the GPS fix; `FaceCaptureService.initialize` is shared, so
+waiting on it again is free. If there is no usable frame or it does not match
+(also tried mirrored), it falls back to the old still photo
+(`embedFromPhoto`), so a frame problem costs speed, never a wrong match. On iOS the camera plugin delivers stream frames already upright
+and mirrored (front camera), so they are not rotated again (`LiveFrame.rotation`
+0); Android frames are rotated by the sensor orientation. The timings show
+the frame size, face box and match scores so the frame path can be checked
+on a new phone. **Enrolment stores each angle twice**, from the live frame at the
+tap and from the still photo (6 templates per person): a live frame scored
+only 0.44–0.67 against photo-only templates (below the 0.65 needed), so
+workers enrolled before this match through the photo fallback until they
+are enrolled again. The threshold was deliberately not lowered. The
+gate phone keeps its camera open between people (released when the app is
+hidden) and shows the green screen 1.5 s (own phone 5 s); the model and the
+device check warm up when a punching home opens. Debug and profile builds
+time every step (`PunchTimings`) on the result screens and as `TIMING` lines
+in the console; release builds collect nothing.
 
 ## Decisions worth not re-litigating
 

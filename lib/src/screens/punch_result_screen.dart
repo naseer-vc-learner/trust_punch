@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../i18n/ui_text.dart';
 import '../models/attendance.dart';
 import '../services/punch_photo_store.dart';
+import '../services/punch_timings.dart';
 
 const _green = Color(0xFF2E7D32);
 const _red = Color(0xFFC62828);
@@ -28,8 +29,12 @@ class PunchSuccessScreen extends StatefulWidget {
     required this.at,
     this.photo,
     this.autoCheckout,
+    this.timings,
     this.showFor = const Duration(seconds: 5),
   });
+
+  /// Where the time went (debug and profile builds only).
+  final PunchTimings? timings;
 
   final String lang;
   final String workerName;
@@ -49,6 +54,14 @@ class PunchSuccessScreen extends StatefulWidget {
 
 class _PunchSuccessScreenState extends State<PunchSuccessScreen> {
   Timer? _timer;
+
+  /// Tapping the timings keeps the screen up to read them.
+  bool _held = false;
+
+  void _hold() {
+    _timer?.cancel();
+    setState(() => _held = true);
+  }
 
   @override
   void initState() {
@@ -153,17 +166,34 @@ class _PunchSuccessScreenState extends State<PunchSuccessScreen> {
                     ),
                   ),
                 ],
-                const Spacer(),
+                if (widget.timings case final timings?)
+                  Expanded(
+                    flex: 3,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: PunchTimingsPanel(
+                        timings: timings,
+                        held: _held,
+                        onTap: _hold,
+                      ),
+                    ),
+                  )
+                else
+                  const Spacer(),
                 // Shows how long until the screen closes by itself.
-                TweenAnimationBuilder<double>(
-                  tween: Tween(begin: 1, end: 0),
-                  duration: widget.showFor,
-                  builder: (context, value, _) => LinearProgressIndicator(
-                    value: value,
-                    color: white,
-                    backgroundColor: Colors.white24,
+                if (_held)
+                  const Text('Held: tap Close when done',
+                      style: TextStyle(color: Colors.white70))
+                else
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 1, end: 0),
+                    duration: widget.showFor,
+                    builder: (context, value, _) => LinearProgressIndicator(
+                      value: value,
+                      color: white,
+                      backgroundColor: Colors.white24,
+                    ),
                   ),
-                ),
                 const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
@@ -276,10 +306,14 @@ class PunchFailureView extends StatelessWidget {
     required this.lang,
     required this.onRetry,
     required this.onClose,
+    this.timings,
   });
 
   final String message;
   final String lang;
+
+  /// Where the time went until the refusal (debug and profile builds).
+  final PunchTimings? timings;
   final VoidCallback onRetry;
   final VoidCallback onClose;
 
@@ -317,7 +351,16 @@ class PunchFailureView extends StatelessWidget {
                   style: const TextStyle(color: white, fontSize: 18),
                 ),
               ],
-              const Spacer(),
+              if (timings case final timings?)
+                Expanded(
+                  flex: 3,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: PunchTimingsPanel(timings: timings, held: true),
+                  ),
+                )
+              else
+                const Spacer(),
               SizedBox(
                 width: double.infinity,
                 height: 56,
@@ -351,6 +394,118 @@ class PunchFailureView extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Each step of a punch with how long it took, for finding what is slow.
+/// Developer-facing, so English only; never built into a release app.
+class PunchTimingsPanel extends StatelessWidget {
+  const PunchTimingsPanel({
+    super.key,
+    required this.timings,
+    this.held = false,
+    this.onTap,
+  });
+
+  final PunchTimings timings;
+  final bool held;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    const white = Colors.white;
+    const dim = Colors.white70;
+    const mono = TextStyle(
+      color: white,
+      fontSize: 13,
+      fontFeatures: [FontFeature.tabularFigures()],
+    );
+
+    Widget row(String label, Duration d,
+            {bool person = false, bool detail = false, bool bold = false}) =>
+        Padding(
+          padding: EdgeInsets.only(left: detail ? 16 : 0, top: 1, bottom: 1),
+          child: Row(
+            children: [
+              if (person)
+                const Padding(
+                  padding: EdgeInsets.only(right: 4),
+                  child: Icon(Icons.person_outline, size: 14, color: dim),
+                ),
+              Expanded(
+                child: Text(
+                  label,
+                  style: mono.copyWith(
+                    color: detail ? dim : white,
+                    fontWeight: bold ? FontWeight.bold : null,
+                  ),
+                ),
+              ),
+              Text(
+                formatTiming(d),
+                style: mono.copyWith(
+                  color: detail ? dim : white,
+                  fontWeight: bold ? FontWeight.bold : null,
+                ),
+              ),
+            ],
+          ),
+        );
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+        decoration: BoxDecoration(
+          color: Colors.black26,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Timings · ${PunchTimings.mode}'
+                    '${held || onTap == null ? '' : ' · tap to keep'}',
+                    style: mono.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Copy',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.copy, size: 18, color: white),
+                  onPressed: () {
+                    Clipboard.setData(
+                        ClipboardData(text: timings.summary()));
+                    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                      const SnackBar(content: Text('Timings copied')),
+                    );
+                  },
+                ),
+              ],
+            ),
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  for (final s in timings.steps)
+                    row(s.label, s.duration,
+                        person: s.person, detail: s.detail),
+                  const Divider(color: Colors.white38, height: 12),
+                  row('App working', timings.appTime, bold: true),
+                  row('Worker (blink, turn, choose)', timings.personTime,
+                      person: true),
+                  row('Screens, animations, frames', timings.other),
+                  row('Total', timings.total, bold: true),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'dart:async';
+
 import '../i18n/ui_text.dart';
+import '../models/attendance.dart';
+import '../services/face_capture_service.dart';
 import '../services/face_recognizer.dart';
 import '../services/speech_service.dart';
 import '../store/attendance_store.dart';
@@ -8,13 +12,16 @@ import 'approvals_screens.dart' show requestCorrectionFlow;
 import 'leave_screen.dart';
 import 'shared_widgets.dart';
 
-/// The shared tablet at a site gate. One button: the phone cannot know who
-/// is walking up until it has looked, so it asks for a face (1:N) and works
-/// everything else out after.
+/// The shared tablet at a site gate. Two buttons, pressed as the worker
+/// walks up: IN / OUT (whichever is next for them) or BREAK (start or end).
+/// The phone cannot know who it is until it has looked (1:N), but it
+/// already knows what they want, so the face check never stops to ask.
 ///
-/// Nothing here changes setup, and the leave list is not shown — a gate
-/// screen anyone can read is no place for other people's sick-leave reasons.
-class KioskHome extends StatelessWidget {
+/// The camera and face model stay warm between people, so each scan starts
+/// at once. Nothing here changes setup, and the leave list is not shown — a
+/// gate screen anyone can read is no place for other people's sick-leave
+/// reasons.
+class KioskHome extends StatefulWidget {
   const KioskHome({
     super.key,
     required this.store,
@@ -27,6 +34,84 @@ class KioskHome extends StatelessWidget {
   final FaceRecognizer recognizer;
   final SpeechService speech;
   final VoidCallback onSwitchRole;
+
+  @override
+  State<KioskHome> createState() => _KioskHomeState();
+}
+
+class _KioskHomeState extends State<KioskHome> {
+  FaceCaptureService? _camera;
+  Future<void>? _warming;
+  bool _punching = false;
+  late final AppLifecycleListener _lifecycle;
+
+  AttendanceStore get store => widget.store;
+  FaceRecognizer get recognizer => widget.recognizer;
+  SpeechService get speech => widget.speech;
+  VoidCallback get onSwitchRole => widget.onSwitchRole;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      // A hidden app should not hold the camera; it opens again on return.
+      onHide: () {
+        if (!_punching) unawaited(_release());
+      },
+      onShow: _warmUp,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => _warmUp());
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    unawaited(_release());
+    super.dispose();
+  }
+
+  void _warmUp() {
+    if (_camera != null || _warming != null || !mounted) return;
+    recognizer.load().catchError((Object e) {
+      // The scan loads it again and reports the problem there.
+      debugPrint('Face model warm-up failed: $e');
+    });
+    final camera = FaceCaptureService();
+    _warming = camera.initialize().then((_) {
+      if (mounted) {
+        _camera = camera;
+      } else {
+        unawaited(camera.dispose());
+      }
+    }).catchError((Object e) {
+      // No warm camera: each scan then opens its own, as before.
+      debugPrint('Kiosk camera warm-up failed: $e');
+      unawaited(camera.dispose());
+    }).whenComplete(() => _warming = null);
+  }
+
+  Future<void> _release() async {
+    final camera = _camera;
+    _camera = null;
+    await camera?.dispose();
+  }
+
+  Future<void> _punch(PunchButton button) async {
+    _punching = true;
+    try {
+      await runPunch(
+        context,
+        store: store,
+        recognizer: recognizer,
+        speech: speech,
+        button: button,
+        // Only a camera that finished opening; otherwise the scan opens one.
+        camera: _camera,
+      );
+    } finally {
+      _punching = false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -51,14 +136,16 @@ class KioskHome extends StatelessWidget {
             const SizedBox(height: 20),
             BigActionButton(
               color: const Color(0xFF00696D),
-              icon: Icons.face,
-              label: t(lang, T.scanFace),
-              onPressed: () => runPunch(
-                context,
-                store: store,
-                recognizer: recognizer,
-                speech: speech,
-              ),
+              icon: Icons.swap_vert,
+              label: t(lang, T.gateInOut),
+              onPressed: () => _punch(PunchButton.inOut),
+            ),
+            const SizedBox(height: 12),
+            BigActionButton(
+              color: const Color(0xFFEF6C00),
+              icon: Icons.free_breakfast,
+              label: t(lang, T.gateBreak),
+              onPressed: () => _punch(PunchButton.breakToggle),
             ),
             const SizedBox(height: 12),
             OutlinedButton.icon(

@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../i18n/phrases.dart';
 import '../i18n/ui_text.dart';
 import '../models/attendance.dart';
+import '../services/face_capture_service.dart';
 import '../services/face_recognizer.dart';
 import '../services/punch_photo_store.dart';
 import '../services/shift_reminders.dart';
@@ -36,12 +37,16 @@ void showSnack(BuildContext context, String message) {
 ///
 /// [restrictTo] set: personal phone, confirm that one face (1:1).
 /// [restrictTo] null: gate phone, find the face among everyone (1:N).
+/// [button]: what the worker asked for before the scan.
+/// [camera]: a camera kept open between people (gate phone), if any.
 Future<void> runPunch(
   BuildContext context, {
   required AttendanceStore store,
   required FaceRecognizer recognizer,
   required SpeechService speech,
+  required PunchButton button,
   Worker? restrictTo,
+  FaceCaptureService? camera,
   bool remindAtShiftEnd = false,
 }) async {
   final lang = store.languageCode;
@@ -62,7 +67,9 @@ Future<void> runPunch(
         store: store,
         recognizer: recognizer,
         speech: speech,
+        button: button,
         restrictTo: restrictTo,
+        camera: camera,
       ),
     ),
   );
@@ -84,7 +91,7 @@ Future<void> runPunch(
     return;
   }
   final plan = store.planAt(intent.worker.id, intent.site, now: now);
-  if (!plan.actions.contains(intent.type)) {
+  if (!plan.allows(intent.type)) {
     showSnack(context, t(lang, T.tryAgain));
     return;
   }
@@ -99,18 +106,23 @@ Future<void> runPunch(
   // still recorded, just without a photo.
   String? photoName;
   final photo = intent.photo;
+  final timings = intent.timings;
   if (photo != null) {
     try {
-      photoName = await (await PunchPhotoStore.shared()).save(
-        photo,
-        workerId: intent.worker.id,
-        at: now,
-      );
+      Future<String> save() async => (await PunchPhotoStore.shared()).save(
+            photo,
+            workerId: intent.worker.id,
+            at: now,
+          );
+      photoName = timings == null
+          ? await save()
+          : await timings.time('Save selfie file', save);
     } catch (e) {
       debugPrint('Punch photo not saved: $e');
     }
   }
 
+  final saving = Stopwatch()..start();
   await store.recordPunch(
     plan,
     Punch(
@@ -129,6 +141,8 @@ Future<void> runPunch(
       via: via,
     ),
   );
+  timings?.add('Save punch', saving.elapsed);
+  timings?.finish();
   if (!context.mounted) return;
 
   if (remindAtShiftEnd) {
@@ -152,6 +166,11 @@ Future<void> runPunch(
         siteName: intent.site.name,
         at: now,
         photo: photo,
+        timings: timings,
+        // A gate has a queue: the next person should not wait 5 s.
+        showFor: restrictTo == null
+            ? const Duration(milliseconds: 1500)
+            : const Duration(seconds: 5),
         autoCheckout: auto == null
             ? null
             : '${t(lang, T.autoCheckedOut).replaceAll('{site}', auto.siteName)} '

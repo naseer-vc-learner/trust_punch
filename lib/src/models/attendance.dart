@@ -19,6 +19,11 @@ enum PunchType { checkIn, breakStart, breakEnd, checkOut }
 /// Where a worker stands right now. Decides which punches are legal next.
 enum WorkerStatus { off, working, onBreak }
 
+/// What the worker asked for before the scan, so the face check never has
+/// to stop and ask: in or out (whichever is next), or a break (start or
+/// end, whichever is next).
+enum PunchButton { inOut, breakToggle }
+
 /// How a punch was made: on the worker's own phone (1:1) or at a gate phone
 /// (1:N). A session started one way is finished the same way.
 enum PunchVia { ownPhone, gate }

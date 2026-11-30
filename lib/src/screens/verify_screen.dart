@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
@@ -8,11 +9,13 @@ import '../i18n/ui_text.dart';
 import '../models/attendance.dart';
 import '../services/face_capture_service.dart';
 import '../services/face_recognizer.dart';
+import '../services/frame_picker.dart';
 import '../services/integrity_service.dart';
 import '../services/liveness_detector.dart';
 import '../services/location_service.dart';
 import '../services/punch_guards.dart';
 import '../services/punch_photo_store.dart';
+import '../services/punch_timings.dart';
 import '../services/speech_service.dart';
 import '../store/attendance_store.dart';
 import 'punch_result_screen.dart';
@@ -28,7 +31,11 @@ class PunchIntent {
     required this.distanceMeters,
     this.photo,
     this.gpsTime,
+    this.timings,
   });
+
+  /// Where this punch's time went so far; saving adds the rest.
+  final PunchTimings? timings;
 
   /// The GPS fix's own time, compared with the phone's clock when saving.
   final DateTime? gpsTime;
@@ -44,7 +51,7 @@ class PunchIntent {
   final Uint8List? photo;
 }
 
-enum _Stage { checking, blocked, liveness, matching, choosingProject, choosing }
+enum _Stage { checking, blocked, liveness, matching, choosingProject }
 
 /// Proves four things in order: the phone is trustworthy, you are at a site,
 /// you are a live person, and you are someone this phone knows.
@@ -54,12 +61,22 @@ class VerifyScreen extends StatefulWidget {
     required this.store,
     required this.recognizer,
     required this.speech,
+    required this.button,
     this.restrictTo,
+    this.camera,
   });
 
   final AttendanceStore store;
   final FaceRecognizer recognizer;
   final SpeechService speech;
+
+  /// What the worker asked for before the scan (in/out, or break), so the
+  /// face check never stops to ask.
+  final PunchButton button;
+
+  /// A camera already open (the gate phone keeps one warm between people).
+  /// Borrowed, not closed, by this screen. Null: open one and close it.
+  final FaceCaptureService? camera;
 
   /// Individual mode: confirm this one person rather than search the roster.
   /// Matching against one face is far safer than picking from many.
@@ -72,8 +89,24 @@ class VerifyScreen extends StatefulWidget {
 class _VerifyScreenState extends State<VerifyScreen> {
   final _location = LocationService();
   final _integrity = IntegrityService();
-  final _camera = FaceCaptureService();
+  late final FaceCaptureService _camera = widget.camera ?? FaceCaptureService();
+  bool get _ownsCamera => widget.camera == null;
+
+  /// How long to keep watching, after the challenge passed without one, for
+  /// a frontal open-eyed frame of the same face. A quick double blink can
+  /// end before any; the photo fallback costs more and matches worse.
+  static const frontalWait = Duration(milliseconds: 500);
+
+  /// The most frontal frame of the live face during the challenge: matched
+  /// instead of a separate photo.
+  final _picker = FramePicker();
   LivenessDetector _detector = LivenessDetector();
+
+  /// Set once matching has started, so a frame and the wait's timer can't
+  /// both start it.
+  bool _identifying = false;
+  Timer? _frontalTimer;
+  Stopwatch? _frontalWaiting;
 
   _Stage _stage = _Stage.checking;
   String _message = '';
@@ -92,6 +125,18 @@ class _VerifyScreenState extends State<VerifyScreen> {
   bool _passed = false;
   Uint8List? _photo;
 
+  /// This attempt's stopwatch (debug and profile builds only); a retry
+  /// starts a fresh one.
+  PunchTimings? _timings;
+  Stopwatch? _waiting;
+
+  Future<T> _time<T>(String label, Future<T> Function() body,
+          {bool person = false}) =>
+      _timings?.time(label, body, person: person) ?? body();
+
+  T _timeSync<T>(String label, T Function() body) =>
+      _timings?.timeSync(label, body) ?? body();
+
   String get _lang => widget.store.languageCode;
 
   /// Their own phone confirms one face; a gate phone finds it among all.
@@ -106,11 +151,17 @@ class _VerifyScreenState extends State<VerifyScreen> {
 
   @override
   void dispose() {
-    _camera.dispose();
+    _frontalTimer?.cancel();
+    if (_ownsCamera) {
+      _camera.dispose();
+    } else {
+      _camera.stopStream();
+    }
     super.dispose();
   }
 
   void _block(String message, [Phrase? spoken]) {
+    _timings?.finish(outcome: 'refused');
     if (spoken != null) widget.speech.say(spoken);
     if (mounted) {
       setState(() {
@@ -121,6 +172,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
   }
 
   Future<void> _run() async {
+    _timings = PunchTimings.enabled ? PunchTimings() : null;
     setState(() {
       _stage = _Stage.checking;
       _message = '';
@@ -128,8 +180,21 @@ class _VerifyScreenState extends State<VerifyScreen> {
     });
     widget.speech.say(Phrase.findingLocation);
 
+    // The camera opens while the GPS fix is found, which takes about as
+    // long; the model too, if the warm-up hasn't loaded it. Waited for (and
+    // their errors reported) when the challenge starts.
+    if (!_camera.isReady) {
+      final opening = Stopwatch()..start();
+      final timings = _timings;
+      _camera.initialize().then(
+        (_) => timings?.add('Camera opened in', opening.elapsed, detail: true),
+        onError: (Object _) {},
+      );
+    }
+    widget.recognizer.load().ignore();
+
     try {
-      if (await _integrity.isCompromised()) {
+      if (await _time('Device check', _integrity.isCompromised)) {
         _block(t(_lang, T.deviceNotSafe));
         return;
       }
@@ -141,7 +206,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
         return;
       }
 
-      final fix = await _location.currentFix();
+      final fix = await _time('GPS fix', _location.currentFix);
       if (!mounted) return;
       _fix = fix;
 
@@ -193,8 +258,17 @@ class _VerifyScreenState extends State<VerifyScreen> {
       _hint = '';
     });
 
-    await widget.recognizer.load();
-    await _camera.initialize();
+    _picker.reset();
+    _identifying = false;
+    _frontalTimer?.cancel();
+    _frontalWaiting = null;
+    await _time('Load face model', widget.recognizer.load);
+    if (_camera.isReady) {
+      _timings?.add('Open camera (already open)', Duration.zero);
+    } else {
+      // Started with the GPS fix: only what is left of it is waited for.
+      await _time('Open camera (rest after GPS)', _camera.initialize);
+    }
     if (!mounted) return;
     setState(() => _hint = _detector.hint);
     widget.speech.say(switch (_detector.prompt) {
@@ -203,13 +277,41 @@ class _VerifyScreenState extends State<VerifyScreen> {
       LivenessPrompt.turnRight => Phrase.turnRight,
     });
 
-    await _camera.streamFaces((faces) {
-      if (_passed || !mounted) return;
+    // First a face has to appear, then the worker does the challenge.
+    final untilFace = Stopwatch()..start();
+    Stopwatch? challenge;
+    await _camera.streamFrames((faces, frame) {
+      if (_identifying || !mounted) return;
+      if (_passed) {
+        // Passed without a frontal frame: watching briefly for one.
+        if (faces.length == 1) _picker.consider(faces.single, frame);
+        if (_picker.hasFrame) _endFrontalWait();
+        return;
+      }
+      if (challenge == null && faces.isNotEmpty) {
+        _timings?.add('Face in view', untilFace.elapsed);
+        challenge = Stopwatch()..start();
+      }
       _detector.addFrame(faces);
+      if (faces.length == 1) _picker.consider(faces.single, frame);
 
       if (_detector.isSatisfied) {
         _passed = true;
-        _identify();
+        _timings?.add(
+          'Liveness (${_detector.prompt.name})',
+          challenge?.elapsed ?? Duration.zero,
+          person: true,
+        );
+        // The frame must be of the face that just passed: the same face ML
+        // Kit has been tracking, not one swapped in mid-challenge.
+        _picker.lockTo(faces.length == 1 ? faces.single.trackingId : null);
+        if (_picker.hasFrame) {
+          _startIdentify();
+        } else {
+          _frontalWaiting = Stopwatch()..start();
+          _frontalTimer = Timer(frontalWait, _endFrontalWait);
+          setState(() => _hint = t(_lang, T.lookStraight));
+        }
         return;
       }
       final hint = _detector.hint;
@@ -217,34 +319,44 @@ class _VerifyScreenState extends State<VerifyScreen> {
     });
   }
 
+  /// A frontal frame arrived, or the wait for one is over.
+  void _endFrontalWait() {
+    if (_identifying) return;
+    _frontalTimer?.cancel();
+    final waited = _frontalWaiting?.elapsed ?? Duration.zero;
+    _timings?.add(
+      'Wait for frontal frame (${_picker.hasFrame ? 'found' : 'none'})',
+      waited,
+      person: true,
+    );
+    _startIdentify();
+  }
+
+  void _startIdentify() {
+    if (_identifying || !mounted) return;
+    _identifying = true;
+    _identify();
+  }
+
   Future<void> _identify() async {
     setState(() => _stage = _Stage.matching);
     widget.speech.say(Phrase.checkingFace);
 
     try {
-      final path = await _camera.capturePhoto();
-      final List<double>? embedding;
-      try {
-        embedding = await widget.recognizer.embedFromPhoto(path);
-        // Keep only a small copy, as evidence on the punch; the full-size
-        // photo is deleted below whatever happens.
-        _photo = await PunchPhotoStore.thumbnailOf(path);
-      } finally {
-        await FaceRecognizer.discardPhoto(path);
-      }
-      if (!mounted) return;
-
-      if (embedding == null) {
-        _block(t(_lang, T.noFaceFound), Phrase.faceNotMatched);
-        return;
-      }
-
+      await _camera.stopStream();
       final candidates = widget.restrictTo != null
           ? [widget.restrictTo!]
           : widget.store.workers;
-      final match = widget.recognizer.identify(embedding, candidates);
+
+      // Fast path: the frontal frame from the challenge itself.
+      final match = await _matchFromFrame(candidates) ??
+          await _matchFromPhoto(candidates);
+      if (!mounted) return;
       if (match == null) {
-        _block(t(_lang, T.notRecognised), Phrase.faceNotMatched);
+        _block(
+          t(_lang, _noFace ? T.noFaceFound : T.notRecognised),
+          Phrase.faceNotMatched,
+        );
         return;
       }
       _worker = match.worker;
@@ -260,7 +372,11 @@ class _VerifyScreenState extends State<VerifyScreen> {
       }
       // And not on the clock on another phone (connected app only; offline,
       // this cannot tell and lets the punch through).
-      if (await PunchGuards.checkedInElsewhere?.call(match.worker) == true) {
+      final elsewhere = PunchGuards.checkedInElsewhere;
+      if (elsewhere != null &&
+          await _time('Server: on another phone?',
+                  () => elsewhere(match.worker)) ==
+              true) {
         if (!mounted) return;
         _block('${match.worker.name}: ${t(_lang, T.inUseOnOtherPhone)}',
             Phrase.useSamePhone);
@@ -270,14 +386,18 @@ class _VerifyScreenState extends State<VerifyScreen> {
 
       // Hours may only land on the worker's own projects. Where several of
       // their projects share this place, the shift decides which.
-      final choice = widget.store.siteFor(
-        match.worker,
-        [for (final r in _inRange) r.site],
+      final choice = _timeSync(
+        'Pick location',
+        () => widget.store.siteFor(
+          match.worker,
+          [for (final r in _inRange) r.site],
+        ),
       );
       final site = choice.site;
       if (site != null) {
         _plan(site);
       } else if (choice.options.isNotEmpty) {
+        _waiting = Stopwatch()..start();
         setState(() {
           _projectOptions = choice.options;
           _stage = _Stage.choosingProject;
@@ -291,23 +411,132 @@ class _VerifyScreenState extends State<VerifyScreen> {
     }
   }
 
-  /// The punch belongs to [site]: take the only legal move, or ask.
+  bool _noFace = false;
+
+  /// Matches the best liveness frame (and, failing that, its mirror image,
+  /// in case the camera mirrors its stream but not its photos). Null when
+  /// there was no usable frame or no match: the photo path then decides.
+  Future<Identification?> _matchFromFrame(List<Worker> candidates) async {
+    final frame = _picker.frame;
+    final face = _picker.face;
+    if (frame == null || face == null) {
+      _timings?.add('No frontal frame: using a photo', Duration.zero);
+      return null;
+    }
+    final parts = <(String, Duration)>[];
+    final fromFrame = await _time(
+      'Frame → face numbers',
+      () => widget.recognizer.embedFromFrame(frame, face,
+          onStep: (step, took) => parts.add((step, took))),
+    );
+    for (final (step, took) in parts) {
+      _timings?.add(step, took, detail: true);
+    }
+    final box = face.boundingBox;
+    _timings?.add(
+      'Frame ${frame.width}×${frame.height} turn ${frame.rotation}°, '
+      'face ${box.left.round()},${box.top.round()} '
+      '${box.width.round()}×${box.height.round()}',
+      Duration.zero,
+    );
+    if (fromFrame == null) return null;
+
+    final scores = <String>[];
+    var match = _timeSync(
+      'Match face (${candidates.length} enrolled)',
+      () => widget.recognizer.identify(fromFrame.embedding, candidates),
+    );
+    scores.add('frame ${widget.recognizer.bestScore(fromFrame.embedding, candidates).toStringAsFixed(2)}');
+    if (match == null) {
+      final mirrored = _timeSync(
+          'Mirrored frame → numbers', () => widget.recognizer.embedMirrored(fromFrame));
+      match = _timeSync(
+        'Match mirrored (${candidates.length} enrolled)',
+        () => widget.recognizer.identify(mirrored, candidates),
+      );
+      scores.add('mirrored ${widget.recognizer.bestScore(mirrored, candidates).toStringAsFixed(2)}');
+    }
+    // How close it came, against the ${faceMatchThreshold} needed: the number
+    // that says whether the frame path is working on this phone.
+    _timings?.add(
+        'Scores: ${scores.join(', ')} (need $faceMatchThreshold)', Duration.zero);
+    if (match == null) {
+      _timings?.add('Frame did not match: trying a photo', Duration.zero);
+      return null;
+    }
+    _timings?.add(
+        'Matched from frame, score ${match.score.toStringAsFixed(2)}', Duration.zero);
+    _photo = fromFrame.selfie;
+    return match;
+  }
+
+  /// The previous way, kept as the fallback: a still photo, decoded and
+  /// searched for a face again.
+  Future<Identification?> _matchFromPhoto(List<Worker> candidates) async {
+    final path = await _time('Take photo', _camera.capturePhoto);
+    final List<double>? embedding;
+    try {
+      final parts = <(String, Duration)>[];
+      embedding = await _time(
+        'Photo → face numbers',
+        () => widget.recognizer.embedFromPhoto(
+          path,
+          onStep: (step, took) => parts.add((step, took)),
+        ),
+      );
+      for (final (step, took) in parts) {
+        _timings?.add(step, took, detail: true);
+      }
+      // Keep only a small copy, as evidence on the punch; the full-size
+      // photo is deleted below whatever happens.
+      _photo = await _time(
+          'Make selfie thumbnail', () => PunchPhotoStore.thumbnailOf(path));
+    } finally {
+      await _time('Delete photo', () => FaceRecognizer.discardPhoto(path));
+    }
+    if (embedding == null) {
+      _noFace = true;
+      return null;
+    }
+    final match = _timeSync(
+      'Match face (${candidates.length} enrolled)',
+      () => widget.recognizer.identify(embedding!, candidates),
+    );
+    _timings?.add(
+        'Photo score ${widget.recognizer.bestScore(embedding, candidates).toStringAsFixed(2)}',
+        Duration.zero);
+    return match;
+  }
+
+  /// The punch belongs to [site]: do what the worker asked for before the
+  /// scan, if it is possible now.
   void _plan(Site site) {
     final worker = _worker;
     if (worker == null) return;
+    _stopWaiting('Worker picks project');
     _site = site;
     _distance = _inRange
         .firstWhere((r) => r.site.id == site.id,
             orElse: () => _inRange.first)
         .meters;
     // Checked in elsewhere? The plan closes that location first (see
-    // AttendanceStore.planAt), so the only move here is a check-in.
-    final actions = widget.store.planAt(worker.id, site).actions;
-    if (actions.length == 1) {
-      _finish(actions.first);
+    // AttendanceStore.planAt), so "in / out" is a check-in here.
+    final plan =
+        _timeSync('Plan punch', () => widget.store.planAt(worker.id, site));
+    final type = plan.resolve(widget.button);
+    if (type == null) {
+      _block('${worker.name}: ${t(_lang, T.checkInFirst)}');
       return;
     }
-    setState(() => _stage = _Stage.choosing);
+    _finish(type);
+  }
+
+  /// Time the worker spent choosing on screen, if they were asked.
+  void _stopWaiting(String label) {
+    final waiting = _waiting;
+    if (waiting == null) return;
+    _timings?.add(label, waiting.elapsed, person: true);
+    _waiting = null;
   }
 
   void _finish(PunchType type) {
@@ -325,6 +554,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
       distanceMeters: _distance,
       photo: _photo,
       gpsTime: fix.fixTime,
+      timings: _timings,
     ));
   }
 
@@ -336,6 +566,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
       return PunchFailureView(
         message: _message,
         lang: _lang,
+        timings: _timings,
         onRetry: _run,
         onClose: () => Navigator.of(context).pop(),
       );
@@ -355,7 +586,6 @@ class _VerifyScreenState extends State<VerifyScreen> {
         _Stage.blocked => const SizedBox.shrink(),
         _Stage.liveness => _buildLiveness(),
         _Stage.choosingProject => _buildProjectChoice(),
-        _Stage.choosing => _buildChoice(),
       },
     );
   }
@@ -431,41 +661,6 @@ class _VerifyScreenState extends State<VerifyScreen> {
     );
   }
 
-  /// Only reached when someone on the clock could either stop for a break or
-  /// finish for the day — every other state has one legal move and is taken
-  /// without asking.
-  Widget _buildChoice() {
-    return Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(Icons.how_to_reg, size: 64),
-          const SizedBox(height: 12),
-          Text(
-            _worker?.name ?? '',
-            style: Theme.of(context).textTheme.headlineMedium,
-          ),
-          const SizedBox(height: 4),
-          Text(t(_lang, T.whatNext)),
-          const SizedBox(height: 32),
-          _ChoiceButton(
-            color: const Color(0xFFC62828),
-            icon: Icons.logout,
-            label: t(_lang, T.finishWorkBig),
-            onPressed: () => _finish(PunchType.checkOut),
-          ),
-          const SizedBox(height: 16),
-          _ChoiceButton(
-            color: const Color(0xFFEF6C00),
-            icon: Icons.free_breakfast,
-            label: t(_lang, T.takeBreak),
-            onPressed: () => _finish(PunchType.breakStart),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class _ChoiceButton extends StatelessWidget {
