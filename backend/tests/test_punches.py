@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.core.db import connect
 from app.main import app
-from app.modules.devices.service import new_pair_code
+from tests.helpers import pair_code
 
 client = TestClient(app)
 
@@ -16,9 +16,7 @@ NEAR = (25.20507, 55.2708)  # ~30 m north
 
 
 def _token(name: str = "Gate phone") -> str:
-    conn = connect()
-    code = new_pair_code(conn)
-    conn.close()
+    code = pair_code()
     r = client.post("/devices/pair", json={"code": code, "deviceName": name, "platform": "android"})
     return r.json()["token"]
 

@@ -29,6 +29,9 @@ audit_events = sa.Table(
     sa.Column("action", sa.Text, nullable=False),  # e.g. auth.login.failed
     sa.Column("object_type", sa.Text),
     sa.Column("object_id", sa.Text),
+    # The site the event is about, when it is about one (migration 0006). Lets a
+    # site admin read their own site's events. Part of the hash only when set.
+    sa.Column("site_id", sa.Text),
     sa.Column("ip", sa.Text),
     sa.Column("user_agent", sa.Text),
     sa.Column("request_id", sa.Text),
@@ -37,6 +40,7 @@ audit_events = sa.Table(
     sa.Column("hash", sa.Text, nullable=False),
     sa.UniqueConstraint("tenant_id", "seq", name="uq_audit_events_tenant_id_seq"),
     sa.Index("ix_audit_events_object_id", "object_id"),
+    sa.Index("ix_audit_events_site_id", "site_id"),
     sa.Index("ix_audit_events_actor_user_id", "actor_user_id"),
 )
 

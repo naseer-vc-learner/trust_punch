@@ -74,7 +74,7 @@ the phone cannot reach the Mac.
 ## Operator commands
 
 ```bash
-.venv/bin/python -m app.cli pair-code          # another code (one phone each)
+.venv/bin/python -m app.cli pair-code [--site-id <id>]   # another code (one phone each)
 .venv/bin/python -m app.cli devices            # paired phones
 .venv/bin/python -m app.cli block <device-id>  # stop a lost phone uploading
 .venv/bin/python -m app.cli unblock <device-id>
@@ -175,6 +175,19 @@ is lost, nothing encrypted with it can be read and people set up their
 authenticator apps again. Never commit it (`data/` is git-ignored). Face
 templates (Day 10) use the same key.
 
+## The company's structure (regions, sites, teams, projects)
+
+Managed through the API (`/v1/tenant`, `/regions`, `/sites`,
+`/sites/{id}/geofences`, `/teams`, `/departments`, `/projects`,
+`/projects/{id}/jobs`; see `docs/openapi.json`). Each role reaches only its own
+scope: out of scope looks like "not found", no permission is 403. Sites and
+projects are archived, not deleted. Lists take `limit` and `cursor` and return
+`nextCursor`. Sending the `version` you read with a change refuses it (409,
+`version_conflict`) if someone else changed the record first.
+
+Phones are paired from the API too: `POST /v1/pair-codes` (optionally with a
+`siteId`), `GET /v1/devices`, `POST /v1/devices/{id}/block` and `/unblock`.
+
 ## The audit log
 
 Every sign-in, failure, sign-out, password change, two-factor change, account
@@ -186,7 +199,8 @@ change and role change is recorded in the same transaction as the change.
 ```
 
 `GET /v1/audit-events` (needs `audit.read`) lists events, newest first, with
-`limit`, `cursor`, `action` (prefix), `actorUserId` and `objectId` filters;
+`limit`, `cursor`, `action` (prefix), `actorUserId` and `objectId` filters
+(site admins see events for their own sites, region admins for their region's);
 `GET /v1/audit-events/verify` checks the chain.
 
 - **Append-only:** the database refuses to change or delete an event.
@@ -208,7 +222,8 @@ app/core/            config (TRUSTPUNCH_*), database + migrations, RFC 9457 erro
 app/modules/<name>/  router.py (HTTP) → service.py (rules) → repo.py (SQL)
                      deps.py: dependencies other modules may use
 migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 users + sessions,
-                     0004 roles, 0005 two-factor + audit log
+                     0004 roles, 0005 two-factor + audit log,
+                     0006 org structure, projects/jobs, device sites
 ```
 
 Another module may import only a module's `service.py` or `deps.py`;

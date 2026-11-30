@@ -158,3 +158,49 @@ class TestDenyByDefault:
         assert "self" in kinds[("POST", "/v1/auth/mfa/step-up")]
         assert "self" in kinds[("POST", "/v1/me/mfa/totp/setup")]
         assert "self" in kinds[("GET", "/v1/me/sessions")]
+
+
+class TestDayOneRoutesAreGated:
+    """The structure, project and device routes each name the permission they need."""
+
+    EXPECTED = {
+        ("GET", "/v1/tenant"): "tenant.read",
+        ("PATCH", "/v1/tenant"): "tenant.update",
+        ("GET", "/v1/regions"): "sites.read",
+        ("POST", "/v1/regions"): "sites.create",
+        ("PATCH", "/v1/regions/{region_id}"): "sites.update",
+        ("DELETE", "/v1/regions/{region_id}"): "sites.delete",
+        ("GET", "/v1/sites"): "sites.read",
+        ("POST", "/v1/sites"): "sites.create",
+        ("PATCH", "/v1/sites/{site_id}"): "sites.update",
+        ("DELETE", "/v1/sites/{site_id}"): "sites.delete",
+        ("POST", "/v1/sites/{site_id}/geofences"): "geofences.manage",
+        ("GET", "/v1/teams"): "users.read",
+        ("POST", "/v1/teams"): "users.create",
+        ("GET", "/v1/departments"): "users.read",
+        ("POST", "/v1/departments"): "users.create",
+        ("GET", "/v1/projects"): "jobs.read",
+        ("POST", "/v1/projects"): "jobs.manage",
+        ("POST", "/v1/projects/{project_id}/sites"): "jobs.manage",
+        ("GET", "/v1/projects/{project_id}/jobs"): "jobs.read",
+        ("POST", "/v1/projects/{project_id}/jobs"): "jobs.manage",
+        ("POST", "/v1/pair-codes"): "kiosks.manage",
+        ("GET", "/v1/devices"): "devices.block",
+        ("POST", "/v1/devices/{device_id}/block"): "devices.block",
+        ("POST", "/v1/devices/{device_id}/unblock"): "devices.block",
+    }
+
+    def test_each_route_needs_the_permission_it_should(self):
+        kinds = {(r.methods[0], r.path): r.kinds for r in route_access(create_app())}
+        for route, permission in self.EXPECTED.items():
+            assert route in kinds, f"{route} is not served"
+            assert f"perm:{permission}" in kinds[route], route
+
+    def test_nothing_under_the_new_paths_is_public(self):
+        prefixes = (
+            "/v1/tenant", "/v1/regions", "/v1/sites", "/v1/teams", "/v1/departments",
+            "/v1/projects", "/v1/pair-codes",
+        )  # fmt: skip
+        for r in route_access(create_app()):
+            if r.path.startswith(prefixes) or r.path.startswith("/v1/devices/{"):
+                assert "public" not in r.kinds, (r.methods, r.path)

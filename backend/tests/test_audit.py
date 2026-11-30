@@ -18,6 +18,7 @@ from tests.helpers import (
     code_now,
     enroll,
     login_body,
+    make_site,
     make_user,
     sign_in,
 )
@@ -86,11 +87,12 @@ class TestWhatIsRecorded:
 
     def test_account_and_role_changes_are_recorded(self, admin, clock):
         root, secret, h = admin
+        site = make_site("Site One")
         carol = make_user("carol")
         r = client.post(
             f"/v1/users/{carol}/roles",
             headers=h,
-            json={"role": "manager_l2", "scopeType": "site", "scopeId": "s1"},
+            json={"role": "manager_l2", "scopeType": "site", "scopeId": site},
         )
         assignment = r.json()["id"]
         client.delete(f"/v1/users/{carol}/roles/{assignment}", headers=h)
@@ -99,7 +101,10 @@ class TestWhatIsRecorded:
         assert actions == ["roles.revoked", "roles.granted", "users.created"]  # newest first
         granted = [e for e in _events(object_id=carol) if e["action"] == "roles.granted"][0]
         assert granted["actor_user_id"] == root and granted["actor_label"] == "root"
-        assert granted["detail"] == '{"role":"manager_l2","scope_id":"s1","scope_type":"site"}'
+        assert granted["site_id"] == site  # the change is about that site
+        assert granted["detail"] == (
+            f'{{"role":"manager_l2","scope_id":"{site}","scope_type":"site"}}'
+        )
 
     def test_work_done_at_the_servers_own_terminal_is_attributed_to_the_operator(self):
         make_user("asha")  # no request: like the CLI
@@ -332,6 +337,7 @@ class TestReadingTheLog:
             "action",
             "objectType",
             "objectId",
+            "siteId",
             "ip",
             "userAgent",
             "requestId",
@@ -362,12 +368,39 @@ class TestReadingTheLog:
         assert client.get("/v1/audit-events", headers=h).status_code == 403
         assert client.get("/v1/audit-events/verify", headers=h).status_code == 403
 
-    def test_a_site_admin_sees_nothing_yet_and_cannot_verify(self, clock):
-        make_user("bob", ("admin_l3", "site", "s1"))
-        h = sign_in(client, clock, "bob")
-        listed = client.get("/v1/audit-events", headers=h)
-        assert listed.status_code == 200 and listed.json() == {"items": [], "nextCursor": None}
-        assert client.get("/v1/audit-events/verify", headers=h).status_code == 403
+    def test_a_site_admin_sees_only_their_own_sites_events_and_cannot_verify(self, admin, clock):
+        root, secret, h = admin
+        s1, s2 = make_site("Site One"), make_site("Site Two")
+        make_user("bob", ("admin_l3", "site", s1))
+        carol = make_user("carol")
+        for site in (s1, s2):  # root changes things at both sites
+            client.post(
+                f"/v1/users/{carol}/roles",
+                headers=h,
+                json={"role": "manager_l2", "scopeType": "site", "scopeId": site},
+            )
+        bob = sign_in(client, clock, "bob")
+        listed = client.get("/v1/audit-events?limit=200", headers=bob)
+        assert listed.status_code == 200
+        events = listed.json()["items"]
+        assert events and {e["siteId"] for e in events} == {s1}
+        assert {"org.site.created", "roles.granted"} <= {e["action"] for e in events}
+        # Nothing about the other site, and nothing that isn't about any site.
+        assert not [e for e in events if e["siteId"] in (None, s2)]
+        assert client.get("/v1/audit-events/verify", headers=bob).status_code == 403
+
+    def test_a_region_admin_sees_the_events_of_every_site_in_their_region(self, clock):
+        from tests.helpers import make_region
+
+        north = make_region("North")
+        in_north, elsewhere = make_site("Sharjah", north), make_site("Dubai")
+        user_id = make_user("dana", ("admin_l2", "region", north))
+        secret, _ = enroll(user_id, "dana", clock)
+        events = client.get(
+            "/v1/audit-events?limit=200", headers=sign_in(client, clock, "dana", secret=secret)
+        ).json()["items"]
+        assert {e["siteId"] for e in events} == {in_north}
+        assert elsewhere not in {e["siteId"] for e in events}
 
     def test_nobody_signed_out_may_read_it(self):
         assert client.get("/v1/audit-events").status_code == 401

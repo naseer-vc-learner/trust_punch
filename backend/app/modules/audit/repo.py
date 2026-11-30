@@ -1,6 +1,6 @@
 """SQL for the audit log. There is deliberately no update or delete here."""
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from typing import Any
 
 import sqlalchemy as sa
@@ -59,6 +59,7 @@ def list_events(
     action_prefix: str | None,
     actor_user_id: str | None,
     object_id: str | None,
+    site_ids: Collection[str] | None,
 ) -> list[RowMapping]:
     """Newest first; asks for one more than [limit] so the caller can tell if there is a next page."""
     query = sa.select(ev).where(ev.c.tenant_id == tenant_id)
@@ -70,6 +71,8 @@ def list_events(
         query = query.where(ev.c.actor_user_id == actor_user_id)
     if object_id:
         query = query.where(ev.c.object_id == object_id)
+    if site_ids is not None:  # only events about these sites
+        query = query.where(ev.c.site_id.in_(list(site_ids)))
     query = query.order_by(ev.c.seq.desc()).limit(limit + 1)
     return list(conn.execute(query).mappings())
 
