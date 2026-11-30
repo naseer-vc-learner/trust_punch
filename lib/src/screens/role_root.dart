@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../i18n/ui_text.dart';
 import '../services/face_recognizer.dart';
+import '../services/integrity_service.dart';
 import '../services/speech_service.dart';
 import '../services/supervisor_lock.dart';
 import '../store/attendance_store.dart';
@@ -66,6 +67,7 @@ class _RoleRootState extends State<RoleRoot> {
       },
     );
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      _warmUpFor(_role);
       await widget.speech.setLanguage(_lang);
       await widget.speech.refreshAvailable();
       if (mounted) setState(() {});
@@ -85,7 +87,18 @@ class _RoleRootState extends State<RoleRoot> {
       widget.lock.beginSession();
     }
     await widget.store.setLastRole(role);
+    _warmUpFor(role);
     if (mounted) setState(() => _role = role);
+  }
+
+  /// Punching homes load the face model and run the device check as soon
+  /// as they open, so the first punch does not wait for them (about 0.4 s).
+  void _warmUpFor(AppRole? role) {
+    if (role != AppRole.worker && role != AppRole.kiosk) return;
+    widget.recognizer.load().catchError((Object e) {
+      debugPrint('Face model warm-up failed: $e');
+    });
+    IntegrityService.warmUp();
   }
 
   Future<void> _exit() async {

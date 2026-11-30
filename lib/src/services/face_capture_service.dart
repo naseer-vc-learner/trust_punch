@@ -5,6 +5,39 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show Size;
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
+/// One camera frame as the stream delivered it: raw pixels plus what is
+/// needed to read them (iOS bgra8888, Android nv21) and turn them upright.
+class LiveFrame {
+  const LiveFrame({
+    required this.bytes,
+    required this.width,
+    required this.height,
+    required this.bytesPerRow,
+    required this.isNv21,
+    required this.rotation,
+  });
+
+  final Uint8List bytes;
+  final int width;
+  final int height;
+  final int bytesPerRow;
+  final bool isNv21;
+
+  /// Degrees to turn the frame clockwise to make it upright; the same value
+  /// ML Kit is given, so its face boxes are in that upright frame.
+  final int rotation;
+
+  /// A copy that stays valid after the stream moves on.
+  LiveFrame copy() => LiveFrame(
+        bytes: Uint8List.fromList(bytes),
+        width: width,
+        height: height,
+        bytesPerRow: bytesPerRow,
+        isNv21: isNv21,
+        rotation: rotation,
+      );
+}
+
 /// Owns the front camera and the ML Kit face detector.
 ///
 /// There is deliberately no gallery picker anywhere in this app: every frame
@@ -17,7 +50,19 @@ class FaceCaptureService {
   CameraController? get controller => _controller;
   bool get isReady => _controller?.value.isInitialized ?? false;
 
-  Future<void> initialize() async {
+  Future<void>? _opening;
+
+  /// Opens the camera and the detector. Safe to call again: a scan starts
+  /// it during the GPS fix and waits on the same opening later. A failed
+  /// opening can be retried.
+  Future<void> initialize() {
+    if (isReady) return Future.value();
+    return _opening ??= _open().whenComplete(() {
+      if (!isReady) _opening = null;
+    });
+  }
+
+  Future<void> _open() async {
     final cameras = await availableCameras();
     if (cameras.isEmpty) throw StateError('No camera available on this device.');
 
@@ -48,7 +93,13 @@ class FaceCaptureService {
     );
   }
 
-  Future<void> streamFaces(void Function(List<Face>) onFaces) async {
+  Future<void> streamFaces(void Function(List<Face>) onFaces) =>
+      streamFrames((faces, _) => onFaces(faces));
+
+  /// Like [streamFaces], with the frame the faces were found in, so a face
+  /// that passed liveness can be matched from that very frame.
+  Future<void> streamFrames(
+      void Function(List<Face> faces, LiveFrame frame) onFrame) async {
     final controller = _controller;
     final detector = _detector;
     if (controller == null || detector == null || _streaming) return;
@@ -62,7 +113,27 @@ class FaceCaptureService {
       busy = true;
       try {
         final input = _toInputImage(image, controller.description);
-        if (input != null) onFaces(await detector.processImage(input));
+        if (input != null) {
+          final faces = await detector.processImage(input);
+          final plane = image.planes.first;
+          onFrame(
+            faces,
+            LiveFrame(
+              bytes: plane.bytes,
+              width: image.width,
+              height: image.height,
+              bytesPerRow: plane.bytesPerRow,
+              isNv21: Platform.isAndroid,
+              // iOS: the camera plugin already turns stream frames upright
+              // (it sets the connection's video orientation) and mirrors the
+              // front camera, and ML Kit's boxes are in that frame as is.
+              // Android frames arrive in sensor orientation.
+              rotation: Platform.isIOS
+                  ? 0
+                  : controller.description.sensorOrientation,
+            ),
+          );
+        }
       } catch (e) {
         debugPrint('Face detection frame failed: $e');
       } finally {
@@ -93,6 +164,12 @@ class FaceCaptureService {
   }
 
   Future<void> dispose() async {
+    // Still opening (the screen closed during the GPS fix): let it finish,
+    // or the controller it creates would never be closed.
+    try {
+      await _opening;
+    } catch (_) {}
+    _opening = null;
     await stopStream();
     await _controller?.dispose();
     await _detector?.close();

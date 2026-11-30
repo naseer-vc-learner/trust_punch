@@ -1,5 +1,7 @@
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart'
+    show Face;
 
 import '../i18n/phrases.dart';
 import '../i18n/ui_text.dart';
@@ -37,6 +39,15 @@ class _EnrollScreenState extends State<EnrollScreen> {
   final _camera = FaceCaptureService();
   final _embeddings = <List<double>>[];
 
+  /// Angles captured so far (each adds a frame and a photo embedding).
+  int _captured = 0;
+
+  /// The latest live frame with exactly one face. Each angle is enrolled
+  /// from it as well as from a photo: punches match live frames first, and
+  /// a frame matches a frame far better than it matches a photo.
+  LiveFrame? _lastFrame;
+  Face? _lastFace;
+
   bool _ready = false;
   bool _busy = false;
   String? _fatal;
@@ -58,6 +69,7 @@ class _EnrollScreenState extends State<EnrollScreen> {
     try {
       await widget.recognizer.load();
       await _camera.initialize();
+      await _streamFrames();
       if (mounted) setState(() => _ready = true);
       widget.speech.say(Phrase.lookAtCamera);
     } catch (e) {
@@ -65,12 +77,29 @@ class _EnrollScreenState extends State<EnrollScreen> {
     }
   }
 
+  Future<void> _streamFrames() => _camera.streamFrames((faces, frame) {
+        if (faces.length == 1) {
+          _lastFrame = frame;
+          _lastFace = faces.single;
+        } else {
+          _lastFrame = null;
+          _lastFace = null;
+        }
+      });
+
   Future<void> _captureAngle() async {
     setState(() {
       _busy = true;
       _notice = null;
     });
     try {
+      // The live frame first, as the camera showed it at the tap.
+      final frame = _lastFrame?.copy();
+      final face = _lastFace;
+      final fromFrame = frame == null || face == null
+          ? null
+          : await widget.recognizer.embedFromFrame(frame, face);
+
       final path = await _camera.capturePhoto();
       final List<double>? embedding;
       try {
@@ -85,8 +114,10 @@ class _EnrollScreenState extends State<EnrollScreen> {
         return;
       }
       _embeddings.add(embedding);
+      if (fromFrame != null) _embeddings.add(fromFrame.embedding);
+      _captured++;
 
-      if (_embeddings.length >= _angles.length) {
+      if (_captured >= _angles.length) {
         if (mounted) Navigator.of(context).pop(_embeddings);
         return;
       }
@@ -94,13 +125,15 @@ class _EnrollScreenState extends State<EnrollScreen> {
     } catch (e) {
       setState(() => _notice = '$e');
     } finally {
+      // Taking the photo stopped the stream; the next angle needs it.
+      if (mounted && _captured < _angles.length) await _streamFrames();
       if (mounted) setState(() => _busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final captured = _embeddings.length;
+    final captured = _captured;
 
     return Scaffold(
       appBar: AppBar(title: Text(t(widget.lang, T.registerYourFace))),
