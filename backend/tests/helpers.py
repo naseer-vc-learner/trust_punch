@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 from app.core.actor import OPERATOR
 from app.core.config import DEFAULT_TENANT_ID
 from app.core.db import engine
+from app.modules.agencies import service as agencies
 from app.modules.devices import service as devices
+from app.modules.employees import service as employees
 from app.modules.jobs import service as jobs
 from app.modules.mfa import service as mfa
 from app.modules.org import service as org
@@ -146,3 +148,43 @@ def pair_code(site_id: str | None = None, tenant: str = DEFAULT_TENANT_ID) -> st
     """A fresh one-time pairing code, as the operator would make it."""
     with engine().connect() as conn:
         return devices.new_pair_code(conn, tenant, OPERATOR, site_id=site_id)[0]
+
+
+def make_agency(name: str, cap: int | None = None, tenant: str = DEFAULT_TENANT_ID) -> str:
+    with engine().connect() as conn:
+        row = agencies.create(conn, tenant, OPERATOR, name=name, contact=None, headcount_cap=cap)
+    return row["id"]
+
+
+def make_employee(
+    code: str,
+    name: str | None = None,
+    *,
+    site: str | None = None,
+    team: str | None = None,
+    agency: str | None = None,
+    department: str | None = None,
+    tenant: str = DEFAULT_TENANT_ID,
+) -> str:
+    """An employee (a contractor when [agency] is given), made as the operator."""
+    with engine().connect() as conn:
+        row = employees.create(
+            conn,
+            tenant,
+            OPERATOR,
+            code=code,
+            name=name or code.title(),
+            type_="contractor" if agency else "employee",
+            agency_id=agency,
+            department_id=department,
+            team_id=team,
+            home_site_id=site,
+            phone=None,
+            joined_on=None,
+        )
+    return row["id"]
+
+
+def make_department(name: str, tenant: str = DEFAULT_TENANT_ID) -> str:
+    with engine().connect() as conn:
+        return org.create_department(conn, tenant, OPERATOR, name)["id"]

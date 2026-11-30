@@ -6,6 +6,8 @@
         access.check(Resource(thing.tenant_id, site_id=thing.site_id, ...))
         ...
 
+- An account whose password was chosen by someone else: 403 with code
+  `password_change_required` until the person changes it (POST /v1/me/password).
 - A role that must use two-factor but hasn't set it up yet: 403 with code
   `mfa_setup_required`, whatever the permission (the session can only enrol).
 - No grant that reaches anything with this permission: 403.
@@ -28,6 +30,7 @@ from app.core.errors import ApiError
 from app.modules.auth.deps import CurrentUser
 from app.modules.auth.service import Principal
 from app.modules.mfa import service as mfa
+from app.modules.users import service as users
 from app.rbac import policy
 from app.rbac.permissions import PERMISSIONS
 from app.rbac.policy import Actor, Reach, Resource
@@ -64,6 +67,13 @@ def require(permission: str, *, step_up: bool = False) -> Any:
 
     def dependency(user: CurrentUser, conn: Conn) -> Access:
         actor = service.actor_for(conn, user.user_id, user.tenant_id)
+        account = users.get(conn, user.user_id)
+        if account is not None and users.password_change_required(account):
+            raise ApiError(
+                403,
+                "Choose your own password first (POST /v1/me/password), then retry",
+                "password_change_required",
+            )
         if mfa.setup_required(conn, user.user_id, actor):
             raise ApiError(
                 403,

@@ -24,6 +24,7 @@ from app.core.actor import By
 from app.core.db import Conn
 from app.core.domain import Conflict, Invalid, NotFound
 from app.core.schemas import Code, Latitude, Line, Longitude, Name, Page, Strict, TimeZone
+from app.modules.employees import service as employees
 from app.modules.roles import service as roles
 from app.modules.roles.deps import NOT_FOUND, Access, require
 from app.rbac.policy import Resource
@@ -215,6 +216,8 @@ def _region_reachable(access: Access, region_id: str) -> None:
 def _guard_unused(conn: Conn, scope_type: str, scope_id: str) -> None:
     if roles.in_use(conn, scope_type, scope_id):
         raise Conflict(f"Roles are still granted at this {scope_type}; remove them first")
+    if scope_type in ("team", "department") and employees.in_use(conn, scope_type, scope_id):
+        raise Conflict(f"People still belong to this {scope_type}; move them first")
 
 
 def _site_for(access: Access, conn: Conn, site_id: str, *, read: bool = False) -> RowMapping:
@@ -564,5 +567,7 @@ def delete_department(
     department_id: Id, access: Annotated[Access, require("users.create")], conn: Conn
 ) -> Response:
     _need_company_wide(access, "manage departments")
+    service.get_department(conn, _tenant(access), department_id)  # 404 if there is none
+    _guard_unused(conn, "department", department_id)
     service.delete_department(conn, _tenant(access), _by(access), department_id)
     return Response(status_code=204)

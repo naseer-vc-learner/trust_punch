@@ -5,9 +5,11 @@ names the difference."""
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 
+import app.modules.agencies.models
 import app.modules.audit.models
 import app.modules.auth.models
 import app.modules.devices.models
+import app.modules.employees.models
 import app.modules.jobs.models
 import app.modules.mfa.models
 import app.modules.org.models
