@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +9,7 @@ import 'package:image/image.dart' as img;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trust_punch/src/models/attendance.dart';
 import 'package:trust_punch/src/screens/kiosk_home.dart';
+import 'package:trust_punch/src/screens/punch_result_screen.dart';
 import 'package:trust_punch/src/screens/worker_home.dart';
 import 'package:trust_punch/src/services/face_capture_service.dart';
 import 'package:trust_punch/src/services/face_recognizer.dart';
@@ -141,29 +144,26 @@ void main() {
     }
 
     // The white square's box in the frame as it arrives.
-    FrameJob job(LiveFrame f, {double l = 20, double t = 12, double r = 44,
+    Uint8List? crop(LiveFrame f, {double l = 20, double t = 12, double r = 44,
             double b = 36}) =>
-        FrameJob(
-          frame: f,
-          left: l,
-          top: t,
-          right: r,
-          bottom: b,
-          size: 16,
-          selfieWidth: 32,
-          selfieQuality: 70,
-        );
+        cropFrameFace(f, left: l, top: t, right: r, bottom: b, size: 16);
 
-    test('crops the face box, mirrors it, and makes a small selfie', () {
-      final out = prepareFrameFace(job(bgraFrame()))!;
-      expect(out.faceRgb, hasLength(16 * 16 * 3));
+    test('crops the face box and mirrors it', () {
+      final out = crop(bgraFrame())!;
+      expect(out, hasLength(16 * 16 * 3));
       // The centre of the crop is the white face.
       final c = (8 * 16 + 8) * 3;
-      expect(out.faceRgb.sublist(c, c + 3), [255, 255, 255]);
-      // Mirroring keeps the size and is a real left-right flip.
-      expect(out.mirroredRgb, hasLength(out.faceRgb.length));
-      final selfie = img.decodeJpg(out.selfie)!;
-      expect(selfie.width, 32);
+      expect(out.sublist(c, c + 3), [255, 255, 255]);
+      // Mirroring is a real left-right flip, and twice is the original.
+      final mirrored = mirrorRgb(out, 16);
+      expect(mirrored.sublist(0, 3), out.sublist(15 * 3, 16 * 3));
+      expect(mirrorRgb(mirrored, 16), out);
+    });
+
+    test('the selfie is the whole frame, upright and small', () {
+      final selfie = img.decodeJpg(frameSelfie(bgraFrame(rotation: 90)))!;
+      // 64 × 48 turned upright is 48 × 64: narrower than the 360 limit.
+      expect([selfie.width, selfie.height], [48, 64]);
     });
 
     test('turns the frame upright first, as ML Kit sees it', () {
@@ -171,20 +171,90 @@ void main() {
       // clockwise (48 × 64 upright), it lands top-right: x 20–44, y 4–28.
       // Turned the wrong way it would land bottom-left, and this crop would
       // be the red background.
-      final out = prepareFrameFace(job(bgraFrame(rotation: 90, inCorner: true),
-          l: 20, t: 4, r: 44, b: 28))!;
+      final out = crop(bgraFrame(rotation: 90, inCorner: true),
+          l: 20, t: 4, r: 44, b: 28)!;
       final c = (8 * 16 + 8) * 3;
-      expect(out.faceRgb.sublist(c, c + 3), [255, 255, 255]);
-      final wrongWay = prepareFrameFace(job(
-          bgraFrame(rotation: 90, inCorner: true),
-          l: 4, t: 36, r: 28, b: 60))!;
-      expect(wrongWay.faceRgb.sublist(c, c + 3), isNot([255, 255, 255]));
+      expect(out.sublist(c, c + 3), [255, 255, 255]);
+      final wrongWay = crop(bgraFrame(rotation: 90, inCorner: true),
+          l: 4, t: 36, r: 28, b: 60)!;
+      expect(wrongWay.sublist(c, c + 3), isNot([255, 255, 255]));
     });
 
     test('a box too small to be a face is refused (photo fallback)', () {
-      expect(prepareFrameFace(job(bgraFrame(), l: 30, t: 20, r: 32, b: 22)),
-          isNull);
+      expect(crop(bgraFrame(), l: 30, t: 20, r: 32, b: 22), isNull);
     });
+
+    // What the frame path did before: convert the whole frame, turn it
+    // upright, crop and resize with package:image. Templates enrolled that
+    // way must still match, so the direct crop has to give the same bytes.
+    Uint8List reference(LiveFrame f, double l, double t, double r, double b,
+        int size) {
+      final upright = img.copyRotate(frameToImage(f), angle: f.rotation);
+      final margin = (r - l) * 0.2;
+      final x0 = (l - margin).clamp(0, upright.width - 1).toInt();
+      final y0 = (t - margin).clamp(0, upright.height - 1).toInt();
+      final x1 = (r + margin).clamp(0, upright.width).toInt();
+      final y1 = (b + margin).clamp(0, upright.height).toInt();
+      final resized = img.copyResize(
+        img.copyCrop(upright, x: x0, y: y0, width: x1 - x0, height: y1 - y0),
+        width: size,
+        height: size,
+      );
+      final out = Uint8List(size * size * 3);
+      var i = 0;
+      for (var y = 0; y < size; y++) {
+        for (var x = 0; x < size; x++) {
+          final p = resized.getPixel(x, y);
+          out[i++] = p.r.toInt();
+          out[i++] = p.g.toInt();
+          out[i++] = p.b.toInt();
+        }
+      }
+      return out;
+    }
+
+    for (final nv21 in [false, true]) {
+      for (final rotation in [0, 90, 180, 270]) {
+        test(
+            'same pixels as before: ${nv21 ? 'Android nv21' : 'iOS bgra'}, '
+            'turned $rotation°', () {
+          const w = 80, h = 60;
+          final random = Random(rotation + (nv21 ? 1 : 0));
+          // Rows padded past the width, as camera buffers often are.
+          final stride = nv21 ? w + 8 : w * 4 + 16;
+          final bytes = Uint8List(nv21 ? stride * h * 3 ~/ 2 : stride * h);
+          for (var i = 0; i < bytes.length; i++) {
+            bytes[i] = random.nextInt(256);
+          }
+          final frame = LiveFrame(
+            bytes: bytes,
+            width: w,
+            height: h,
+            bytesPerRow: stride,
+            isNv21: nv21,
+            rotation: rotation,
+          );
+          // Boxes in the upright frame: inside, at the edges, fractional.
+          final turned = rotation == 90 || rotation == 270;
+          final uw = turned ? h : w, uh = turned ? w : h;
+          for (final (l, t, r, b) in [
+            (10.4, 12.7, 41.2, 43.9),
+            (-5.0, -3.0, 30.0, 33.0),
+            (uw - 31.5, uh - 29.0, uw + 4.0, uh + 2.0),
+            (0.0, 0.0, uw.toDouble(), uh.toDouble()),
+          ]) {
+            for (final size in [16, 112]) {
+              expect(
+                cropFrameFace(frame,
+                    left: l, top: t, right: r, bottom: b, size: size),
+                reference(frame, l, t, r, b, size),
+                reason: 'box $l,$t–$r,$b → $size',
+              );
+            }
+          }
+        });
+      }
+    }
 
     test('Android nv21 frames convert to the right colours', () {
       const w = 4, h = 2;
@@ -260,6 +330,31 @@ void main() {
       expect(p.hasFrame, isFalse);
     });
 
+    test('keeps up to 3 frames, each from a different moment', () {
+      Duration ms(int n) => Duration(milliseconds: n);
+      final p = FramePicker()
+        ..consider(face(yaw: 4), frame, at: ms(0))
+        ..consider(face(yaw: 2), frame, at: ms(50)) // same moment, better
+        ..consider(face(yaw: 9), frame, at: ms(100)) // same moment, worse
+        ..consider(face(yaw: 6), frame, at: ms(400))
+        ..consider(face(yaw: 8), frame, at: ms(800))
+        ..consider(face(yaw: 12), frame, at: ms(1200)) // 4th, worst: dropped
+        ..consider(face(yaw: 1), frame, at: ms(1600)); // best: in, 8 out
+      expect([for (final c in p.candidates) c.face.headEulerAngleY], [1, 2, 6]);
+      expect(p.face!.headEulerAngleY, 1, reason: 'tried first');
+    });
+
+    test('after passing, frames of another face are dropped from the try list',
+        () {
+      Duration ms(int n) => Duration(milliseconds: n);
+      final p = FramePicker()
+        ..consider(face(id: 1, yaw: 3), frame, at: ms(0))
+        ..consider(face(id: 2, yaw: 1), frame, at: ms(500))
+        ..consider(face(id: 1, yaw: 5), frame, at: ms(1000));
+      p.lockTo(1);
+      expect(p.candidates.map((c) => c.face.trackingId), [1, 1]);
+    });
+
     test('no single face at the pass: the face already picked counts', () {
       final p = FramePicker()..consider(face(id: 1, yaw: 5), frame);
       p.lockTo(null);
@@ -308,6 +403,54 @@ void main() {
       await pumpWorker(tester);
       expect(find.text('BACK TO WORK'), findsOneWidget);
       expect(find.text('FINISH WORK'), findsOneWidget);
+    });
+
+    testWidgets(
+        'gate phone: the result shows above live buttons; the next press '
+        'clears it', (tester) async {
+      tester.view.physicalSize = const Size(1170, 2532);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      final pressed = <PunchButton>[];
+      await tester.pumpWidget(MaterialApp(
+        home: KioskHome(
+          store: store,
+          recognizer: FaceRecognizer(),
+          speech: SpeechService(),
+          onSwitchRole: () {},
+          debugRunPunch: (button) async {
+            pressed.add(button);
+            return PunchResult(
+              workerName: pressed.length == 1 ? 'Asha' : 'Ravi',
+              type: PunchType.checkIn,
+              siteName: 'Gate A',
+              at: DateTime(2027, 3, 2, 7),
+            );
+          },
+        ),
+      ));
+      await tester.pump();
+
+      await tester.tap(find.text('IN / OUT'));
+      await tester.pump();
+      expect(find.byType(GateResultBanner), findsOneWidget);
+      expect(find.text('Asha'), findsOneWidget);
+      expect(find.text('Started work'), findsOneWidget);
+
+      // The next person doesn't wait: their button works at once.
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('BREAK'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(pressed, [PunchButton.inOut, PunchButton.breakToggle]);
+      expect(find.text('Asha'), findsNothing);
+      expect(find.text('Ravi'), findsOneWidget);
+
+      // And it goes by itself.
+      await tester.pump(KioskHome.resultShownFor);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(GateResultBanner), findsNothing);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('gate phone: IN / OUT and BREAK', (tester) async {

@@ -46,12 +46,21 @@ class PunchPhotoStore {
     required String workerId,
     required DateTime at,
   }) async {
-    // Only digits, letters, '-' and '_' reach the file name.
-    final safeId = workerId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
-    final name = '${safeId}_${at.microsecondsSinceEpoch}.jpg';
-    await fileFor(name).writeAsBytes(jpeg, flush: true);
+    final name = nameFor(workerId: workerId, at: at);
+    await write(name, jpeg);
     return name;
   }
+
+  /// The file name a punch's selfie gets, known before the selfie is made,
+  /// so the punch can be saved first and the file written when ready.
+  static String nameFor({required String workerId, required DateTime at}) {
+    // Only digits, letters, '-' and '_' reach the file name.
+    final safeId = workerId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    return '${safeId}_${at.microsecondsSinceEpoch}.jpg';
+  }
+
+  Future<void> write(String name, Uint8List jpeg) =>
+      fileFor(name).writeAsBytes(jpeg, flush: true);
 
   Future<void> deleteAll() async {
     if (!await _dir.exists()) return;

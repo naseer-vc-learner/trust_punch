@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -9,6 +10,7 @@ import '../models/attendance.dart';
 import '../services/face_capture_service.dart';
 import '../services/face_recognizer.dart';
 import '../services/punch_photo_store.dart';
+import '../services/punch_timings.dart';
 import '../services/shift_reminders.dart';
 import '../services/speech_service.dart';
 import '../store/attendance_store.dart';
@@ -39,7 +41,10 @@ void showSnack(BuildContext context, String message) {
 /// [restrictTo] null: gate phone, find the face among everyone (1:N).
 /// [button]: what the worker asked for before the scan.
 /// [camera]: a camera kept open between people (gate phone), if any.
-Future<void> runPunch(
+/// [fullScreenResult]: show the green screen (own phone); the gate shows
+/// the returned result itself, over buttons the next person can press.
+/// Returns what was recorded, or null when nothing was.
+Future<PunchResult?> runPunch(
   BuildContext context, {
   required AttendanceStore store,
   required FaceRecognizer recognizer,
@@ -48,17 +53,18 @@ Future<void> runPunch(
   Worker? restrictTo,
   FaceCaptureService? camera,
   bool remindAtShiftEnd = false,
+  bool fullScreenResult = true,
 }) async {
   final lang = store.languageCode;
   if (store.workers.isEmpty) {
     speech.say(Phrase.registerFaceFirst);
     showSnack(context, t(lang, T.noWorkers));
-    return;
+    return null;
   }
   if (store.sites.isEmpty) {
     speech.say(Phrase.addSiteFirst);
     showSnack(context, t(lang, T.noSitesYet));
-    return;
+    return null;
   }
 
   final intent = await Navigator.of(context).push<PunchIntent>(
@@ -73,7 +79,7 @@ Future<void> runPunch(
       ),
     ),
   );
-  if (intent == null || !context.mounted) return;
+  if (intent == null || !context.mounted) return null;
 
   // Planned again after the camera round trip: the worker's state could have
   // moved on while the verify screen was open, and the travel estimate for
@@ -81,19 +87,19 @@ Future<void> runPunch(
   final now = DateTime.now();
   if (store.clockLooksWrong(now)) {
     showSnack(context, t(lang, T.clockWrong));
-    return;
+    return null;
   }
   final via = restrictTo != null ? PunchVia.ownPhone : PunchVia.gate;
   // Checked again at saving: the other phone could have been used meanwhile.
   if (!store.viaAllowed(intent.worker.id, via, now: now)) {
     showSnack(context,
         t(lang, via == PunchVia.gate ? T.inUseOnOwnPhone : T.inUseOnGate));
-    return;
+    return null;
   }
   final plan = store.planAt(intent.worker.id, intent.site, now: now);
   if (!plan.allows(intent.type)) {
     showSnack(context, t(lang, T.tryAgain));
-    return;
+    return null;
   }
 
   // Phone clock against GPS time: flagged for the supervisor, not refused,
@@ -102,24 +108,17 @@ Future<void> runPunch(
   final clockSuspect =
       gps != null && now.difference(gps).abs() > gpsClockTolerance;
 
-  // The selfie is evidence, not a gate: if it cannot be saved the punch is
-  // still recorded, just without a photo.
-  String? photoName;
+  // The selfie is evidence, not a gate, and nothing waits for it: the punch
+  // is saved with the file name now, and the file is written when the
+  // selfie is ready (made in the background). If it can't be made or saved,
+  // the punch stands without a photo; screens show a missing file as none.
   final photo = intent.photo;
   final timings = intent.timings;
-  if (photo != null) {
-    try {
-      Future<String> save() async => (await PunchPhotoStore.shared()).save(
-            photo,
-            workerId: intent.worker.id,
-            at: now,
-          );
-      photoName = timings == null
-          ? await save()
-          : await timings.time('Save selfie file', save);
-    } catch (e) {
-      debugPrint('Punch photo not saved: $e');
-    }
+  final photoName = photo == null
+      ? null
+      : PunchPhotoStore.nameFor(workerId: intent.worker.id, at: now);
+  if (photo != null && photoName != null) {
+    unawaited(_saveSelfieWhenReady(photo, photoName));
   }
 
   final saving = Stopwatch()..start();
@@ -143,7 +142,7 @@ Future<void> runPunch(
   );
   timings?.add('Save punch', saving.elapsed);
   timings?.finish();
-  if (!context.mounted) return;
+  if (!context.mounted) return null;
 
   if (remindAtShiftEnd) {
     unawaited(
@@ -156,28 +155,43 @@ Future<void> runPunch(
     PunchType.checkOut || PunchType.breakStart => Phrase.workFinished,
   });
   final auto = plan.autoClose;
-  await Navigator.of(context).push(
-    MaterialPageRoute(
-      fullscreenDialog: true,
-      builder: (_) => PunchSuccessScreen(
-        lang: lang,
-        workerName: intent.worker.name,
-        type: intent.type,
-        siteName: intent.site.name,
-        at: now,
-        photo: photo,
-        timings: timings,
-        // A gate has a queue: the next person should not wait 5 s.
-        showFor: restrictTo == null
-            ? const Duration(milliseconds: 1500)
-            : const Duration(seconds: 5),
-        autoCheckout: auto == null
-            ? null
-            : '${t(lang, T.autoCheckedOut).replaceAll('{site}', auto.siteName)} '
-                  '${DateFormat('HH:mm').format(auto.at)}',
-      ),
-    ),
+  final result = PunchResult(
+    workerName: intent.worker.name,
+    type: intent.type,
+    siteName: intent.site.name,
+    at: now,
+    photo: photo,
+    timings: timings,
+    autoCheckout: auto == null
+        ? null
+        : '${t(lang, T.autoCheckedOut).replaceAll('{site}', auto.siteName)} '
+              '${DateFormat('HH:mm').format(auto.at)}',
   );
+  if (fullScreenResult) {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => PunchSuccessScreen.of(result, lang: lang),
+      ),
+    );
+  }
+  return result;
+}
+
+Future<void> _saveSelfieWhenReady(
+    Future<Uint8List?> photo, String name) async {
+  final watch = Stopwatch()..start();
+  try {
+    final jpeg = await photo;
+    if (jpeg == null) return;
+    await (await PunchPhotoStore.shared()).write(name, jpeg);
+    if (PunchTimings.enabled) {
+      debugPrint('TIMING [${PunchTimings.mode}] selfie made + saved after the '
+          'punch: ${formatTiming(watch.elapsed)}');
+    }
+  } catch (e) {
+    debugPrint('Punch photo not saved: $e');
+  }
 }
 
 /// Starting or resuming work sets a reminder for the location's shift end;

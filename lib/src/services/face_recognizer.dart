@@ -66,8 +66,12 @@ class FaceRecognizer {
 
   Future<void> _load() async {
 
-    final interpreter =
-        await Interpreter.fromAsset('assets/models/mobilefacenet.tflite');
+    // CPU only: a GPU delegate may compute in half precision, which would
+    // shift scores against templates enrolled before it.
+    final interpreter = await Interpreter.fromAsset(
+      'assets/models/mobilefacenet.tflite',
+      options: InterpreterOptions()..threads = modelThreads,
+    );
 
     // Read the geometry off the model rather than hardcoding it, so swapping
     // in a different embedding model doesn't silently produce garbage.
@@ -91,21 +95,26 @@ class FaceRecognizer {
   /// one is a clear enough match.
   Identification? identify(List<double> embedding, List<Worker> workers) {
     if (workers.isEmpty) return null;
+    final scores = _indexFor(workers).scores(embedding);
 
-    final scored = workers
-        .map((w) => (w, w.bestSimilarity(embedding)))
-        .toList()
-      ..sort((a, b) => b.$2.compareTo(a.$2));
-
-    final best = scored.first;
-    if (best.$2 < faceMatchThreshold) return null;
-
-    final runnerUp = scored.length > 1 ? scored[1].$2 : null;
-    if (runnerUp != null && best.$2 - runnerUp < faceMatchMargin) return null;
+    // The best worker and the runner-up, in one pass.
+    var best = 0;
+    double? runnerUp;
+    for (var i = 1; i < scores.length; i++) {
+      if (scores[i] > scores[best]) {
+        runnerUp = scores[best];
+        best = i;
+      } else if (runnerUp == null || scores[i] > runnerUp) {
+        runnerUp = scores[i];
+      }
+    }
+    final score = scores[best];
+    if (score < faceMatchThreshold) return null;
+    if (runnerUp != null && score - runnerUp < faceMatchMargin) return null;
 
     return Identification(
-      worker: best.$1,
-      score: best.$2,
+      worker: workers[best],
+      score: score,
       runnerUp: runnerUp,
     );
   }
@@ -114,11 +123,20 @@ class FaceRecognizer {
   /// close a face came when it did not match).
   double bestScore(List<double> embedding, List<Worker> workers) {
     var best = -1.0;
-    for (final w in workers) {
-      final s = w.bestSimilarity(embedding);
+    for (final s in _indexFor(workers).scores(embedding)) {
       if (s > best) best = s;
     }
     return best;
+  }
+
+  FaceIndex? _index;
+
+  /// The gate phone asks about the same roster punch after punch: its
+  /// templates are packed once, and again only when a worker changes.
+  FaceIndex _indexFor(List<Worker> workers) {
+    final index = _index;
+    if (index != null && index.isFor(workers)) return index;
+    return _index = FaceIndex(workers);
   }
 
   /// The already-enrolled worker these new angles belong to, if any.
@@ -195,9 +213,11 @@ class FaceRecognizer {
   }
 
   /// Embeds [face] straight from the liveness [frame] it was seen in: no
-  /// still photo, no JPEG, no second face search. Pixel work runs off the UI
-  /// thread. Null when the box does not fit the frame (the caller then
-  /// falls back to a photo).
+  /// still photo, no JPEG, no second face search. Only the face's pixels are
+  /// read (about 12,500 of the frame's 300,000), so it runs in a millisecond
+  /// or two on the UI thread. Null when the box does not fit the frame (the
+  /// caller then falls back to a photo). The selfie is made later, off the
+  /// punch's path ([FrameFace.makeSelfie]).
   Future<FrameFace?> embedFromFrame(
     LiveFrame frame,
     Face face, {
@@ -209,30 +229,21 @@ class FaceRecognizer {
     }
     final box = face.boundingBox;
     var watch = Stopwatch()..start();
-    final prepared = await compute(
-      prepareFrameFace,
-      FrameJob(
-        frame: frame,
-        left: box.left,
-        top: box.top,
-        right: box.right,
-        bottom: box.bottom,
-        size: _inputSize,
-        selfieWidth: 360,
-        selfieQuality: 70,
-      ),
+    final rgb = cropFrameFace(
+      frame,
+      left: box.left,
+      top: box.top,
+      right: box.right,
+      bottom: box.bottom,
+      size: _inputSize,
     );
-    onStep?.call('Frame → face crop + selfie (background)', watch.elapsed);
-    if (prepared == null) return null;
+    onStep?.call('Face crop (from frame)', watch.elapsed);
+    if (rgb == null) return null;
 
     watch = Stopwatch()..start();
-    final embedding = _runModelRgb(interpreter, prepared.faceRgb);
-    onStep?.call('Run face model', watch.elapsed);
-    return FrameFace(
-      embedding: embedding,
-      mirroredRgb: prepared.mirroredRgb,
-      selfie: prepared.selfie,
-    );
+    final embedding = _runModelRgb(interpreter, rgb);
+    onStep?.call('Run face model ($modelThreads threads)', watch.elapsed);
+    return FrameFace(embedding: embedding, faceRgb: rgb, frame: frame);
   }
 
   /// The same face, mirrored: tried only when the frame does not match, in
@@ -242,51 +253,35 @@ class FaceRecognizer {
     if (interpreter == null) {
       throw StateError('FaceRecognizer.load() was not awaited');
     }
-    return _runModelRgb(interpreter, face.mirroredRgb);
+    return _runModelRgb(interpreter, mirrorRgb(face.faceRgb, _inputSize));
   }
 
+  /// [rgb] is [_inputSize]² RGB pixels. The model gets them as one flat
+  /// float buffer, centred on zero as MobileFaceNet expects (no nested
+  /// lists to build and convert).
   List<double> _runModelRgb(Interpreter interpreter, Uint8List rgb) {
-    final n = _inputSize;
-    final input = List.generate(
-      1,
-      (_) => List.generate(
-        n,
-        (y) => List.generate(n, (x) {
-          final i = (y * n + x) * 3;
-          return [
-            (rgb[i] - 127.5) / 128.0,
-            (rgb[i + 1] - 127.5) / 128.0,
-            (rgb[i + 2] - 127.5) / 128.0,
-          ];
-        }),
-      ),
-    );
-    final output = [List<double>.filled(_embeddingSize, 0)];
-    interpreter.run(input, output);
-    return _l2Normalize(output.first);
+    final input = Float32List(rgb.length);
+    for (var i = 0; i < rgb.length; i++) {
+      input[i] = (rgb[i] - 127.5) / 128.0;
+    }
+    final output = Float32List(_embeddingSize);
+    interpreter.run(input.buffer, output.buffer);
+    return _l2Normalize(output);
   }
 
   List<double> _runModel(Interpreter interpreter, img.Image face) {
-    final input = List.generate(
-      1,
-      (_) => List.generate(
-        _inputSize,
-        (y) => List.generate(_inputSize, (x) {
-          final pixel = face.getPixel(x, y);
-          // MobileFaceNet expects pixels centred on zero.
-          return [
-            (pixel.r - 127.5) / 128.0,
-            (pixel.g - 127.5) / 128.0,
-            (pixel.b - 127.5) / 128.0,
-          ];
-        }),
-      ),
-    );
-
-    final output = [List<double>.filled(_embeddingSize, 0)];
-    interpreter.run(input, output);
-
-    return _l2Normalize(output.first);
+    final n = _inputSize;
+    final rgb = Uint8List(n * n * 3);
+    var i = 0;
+    for (var y = 0; y < n; y++) {
+      for (var x = 0; x < n; x++) {
+        final p = face.getPixel(x, y);
+        rgb[i++] = p.r.toInt();
+        rgb[i++] = p.g.toInt();
+        rgb[i++] = p.b.toInt();
+      }
+    }
+    return _runModelRgb(interpreter, rgb);
   }
 
   /// Crops to the face with a margin, since a tight ML Kit box clips the chin
@@ -333,98 +328,225 @@ class FaceRecognizer {
       sum += v * v;
     }
     final norm = math.sqrt(sum);
-    if (norm == 0) return vector;
-    return vector.map((v) => v / norm).toList();
+    if (norm == 0) return List.of(vector);
+    return [for (final v in vector) v / norm];
   }
 }
+
+/// Every enrolled template of a roster in one flat float array, each scaled
+/// to length 1 once, so comparing a face with all of them is one tight loop
+/// of multiply-adds (cosine similarity of unit vectors is their dot
+/// product). For 3,000 workers × 6 templates that is about 14 MB.
+class FaceIndex {
+  FaceIndex(List<Worker> workers) : _workers = List.of(workers) {
+    // Templates have the model's length, the most common one; one that
+    // doesn't (a damaged record) is left out, as cosineSimilarity would
+    // score it -1.
+    final lengths = <int, int>{};
+    for (final e in workers.expand((w) => w.embeddings)) {
+      lengths[e.length] = (lengths[e.length] ?? 0) + 1;
+    }
+    final dim = lengths.entries
+        .fold<MapEntry<int, int>?>(
+            null, (best, e) => best == null || e.value > best.value ? e : best)
+        ?.key ??
+        0;
+    final kept = <(int, List<double>)>[];
+    for (var w = 0; w < workers.length; w++) {
+      for (final e in workers[w].embeddings) {
+        if (e.length == dim && _norm(e) > 0) kept.add((w, e));
+      }
+    }
+    _dim = dim;
+    _owner = Int32List(kept.length);
+    _vectors = Float32List(kept.length * dim);
+    for (var t = 0; t < kept.length; t++) {
+      final (w, e) = kept[t];
+      _owner[t] = w;
+      final norm = _norm(e);
+      for (var i = 0; i < dim; i++) {
+        _vectors[t * dim + i] = e[i] / norm;
+      }
+    }
+  }
+
+  final List<Worker> _workers;
+  late final int _dim;
+  late final Int32List _owner;
+  late final Float32List _vectors;
+
+  /// Built from exactly these workers (records are replaced, never changed
+  /// in place, when a worker is edited or enrolled again).
+  bool isFor(List<Worker> workers) {
+    if (workers.length != _workers.length) return false;
+    for (var i = 0; i < workers.length; i++) {
+      if (!identical(workers[i], _workers[i])) return false;
+    }
+    return true;
+  }
+
+  /// Each worker's best similarity to [embedding], in roster order; -1 for
+  /// a worker with no usable template.
+  Float64List scores(List<double> embedding) {
+    final best = Float64List(_workers.length)..fillRange(0, _workers.length, -1);
+    final norm = _norm(embedding);
+    if (embedding.length != _dim || norm == 0) return best;
+    final q = Float32List(_dim);
+    for (var i = 0; i < _dim; i++) {
+      q[i] = embedding[i] / norm;
+    }
+    final v = _vectors;
+    final dim = _dim;
+    for (var t = 0; t < _owner.length; t++) {
+      var dot = 0.0;
+      final base = t * dim;
+      for (var i = 0; i < dim; i++) {
+        dot += v[base + i] * q[i];
+      }
+      final w = _owner[t];
+      if (dot > best[w]) best[w] = dot;
+    }
+    return best;
+  }
+
+  static double _norm(List<double> e) {
+    var sum = 0.0;
+    for (final x in e) {
+      sum += x * x;
+    }
+    return math.sqrt(sum);
+  }
+}
+
+/// CPU threads the face model may use. One by default; two keeps it off
+/// the efficiency cores' slow path on phones without crowding the camera.
+const modelThreads = 2;
 
 /// A face embedded from a liveness frame, with what the punch keeps.
 class FrameFace {
   const FrameFace({
     required this.embedding,
-    required this.mirroredRgb,
-    required this.selfie,
+    required this.faceRgb,
+    required this.frame,
   });
 
   final List<double> embedding;
-  final Uint8List mirroredRgb;
 
-  /// Small upright JPEG of the frame, kept as evidence on the punch.
-  final Uint8List selfie;
-}
+  /// The model's input: the face, cropped and resized, as RGB bytes.
+  final Uint8List faceRgb;
 
-/// Work for [prepareFrameFace], sent to a background isolate.
-class FrameJob {
-  const FrameJob({
-    required this.frame,
-    required this.left,
-    required this.top,
-    required this.right,
-    required this.bottom,
-    required this.size,
-    required this.selfieWidth,
-    required this.selfieQuality,
-  });
-
+  /// The frame it came from, for the selfie.
   final LiveFrame frame;
 
-  /// The face box in the upright frame, as ML Kit reported it.
-  final double left, top, right, bottom;
-  final int size;
-  final int selfieWidth;
-  final int selfieQuality;
+  /// Small upright JPEG of the frame, kept as evidence on the punch. Made in
+  /// a background isolate after the punch is decided: a match doesn't need
+  /// it, and encoding a JPEG in Dart is the slowest part of the frame work.
+  Future<Uint8List> makeSelfie() => compute(frameSelfie, frame);
 }
 
-class PreparedFace {
-  const PreparedFace(this.faceRgb, this.mirroredRgb, this.selfie);
+/// The selfie kept on a punch: the whole frame upright, at most this wide.
+const selfieWidth = 360;
+const selfieQuality = 70;
 
-  /// [FrameJob.size]² RGB pixels of the face, and the same mirrored.
-  final Uint8List faceRgb;
-  final Uint8List mirroredRgb;
-  final Uint8List selfie;
+/// Top-level so it can run in an isolate ([FrameFace.makeSelfie]).
+Uint8List frameSelfie(LiveFrame frame) {
+  final upright = img.copyRotate(frameToImage(frame), angle: frame.rotation);
+  final small = upright.width > selfieWidth
+      ? img.copyResize(upright, width: selfieWidth)
+      : upright;
+  return img.encodeJpg(small, quality: selfieQuality);
 }
 
-/// Turns a raw frame upright, crops the face with the same margin as the
-/// photo path, and makes the selfie. Top-level so it can run in an isolate.
-PreparedFace? prepareFrameFace(FrameJob job) {
-  final upright = img.copyRotate(frameToImage(job.frame), angle: job.frame.rotation);
+/// The face in [frame], as the model's [size]² RGB input: the box (in the
+/// upright frame, as ML Kit reports it) with the same 20% margin as photos,
+/// since a tight box clips chin and hairline. Null when it is too small to
+/// be a face.
+///
+/// Reads only the pixels it keeps, straight from the camera bytes, rather
+/// than converting and turning the whole frame first. The result is exactly
+/// what turning the frame upright, cropping and resizing (nearest pixel)
+/// with `package:image` gives, so templates enrolled either way still match.
+Uint8List? cropFrameFace(
+  LiveFrame frame, {
+  required double left,
+  required double top,
+  required double right,
+  required double bottom,
+  required int size,
+}) {
+  final turned = frame.rotation == 90 || frame.rotation == 270;
+  final uprightW = turned ? frame.height : frame.width;
+  final uprightH = turned ? frame.width : frame.height;
 
-  // The same 20% margin as photos: a tight box clips chin and hairline.
-  final margin = (job.right - job.left) * 0.2;
-  final left = (job.left - margin).clamp(0, upright.width - 1).toInt();
-  final top = (job.top - margin).clamp(0, upright.height - 1).toInt();
-  final right = (job.right + margin).clamp(0, upright.width).toInt();
-  final bottom = (job.bottom + margin).clamp(0, upright.height).toInt();
-  if (right - left < 24 || bottom - top < 24) return null;
+  final margin = (right - left) * 0.2;
+  final x0 = (left - margin).clamp(0, uprightW - 1).toInt();
+  final y0 = (top - margin).clamp(0, uprightH - 1).toInt();
+  final x1 = (right + margin).clamp(0, uprightW).toInt();
+  final y1 = (bottom + margin).clamp(0, uprightH).toInt();
+  final cropW = x1 - x0;
+  final cropH = y1 - y0;
+  if (cropW < 24 || cropH < 24) return null;
 
-  final crop = img.copyResize(
-    img.copyCrop(upright,
-        x: left, y: top, width: right - left, height: bottom - top),
-    width: job.size,
-    height: job.size,
-  );
-  Uint8List rgb(img.Image image) {
-    final out = Uint8List(job.size * job.size * 3);
-    var i = 0;
-    for (var y = 0; y < job.size; y++) {
-      for (var x = 0; x < job.size; x++) {
-        final p = image.getPixel(x, y);
-        out[i++] = p.r.toInt();
-        out[i++] = p.g.toInt();
-        out[i++] = p.b.toInt();
+  final wm1 = frame.width - 1;
+  final hm1 = frame.height - 1;
+  final b = frame.bytes;
+  final stride = frame.bytesPerRow;
+  final uvStart = stride * frame.height;
+  final out = Uint8List(size * size * 3);
+  var o = 0;
+  for (var oy = 0; oy < size; oy++) {
+    final uy = y0 + (oy * cropH) ~/ size;
+    for (var ox = 0; ox < size; ox++) {
+      final ux = x0 + (ox * cropW) ~/ size;
+      // Upright pixel → where it sits in the frame as the camera sent it.
+      final int rx, ry;
+      switch (frame.rotation) {
+        case 90:
+          rx = uy;
+          ry = hm1 - ux;
+        case 180:
+          rx = wm1 - ux;
+          ry = hm1 - uy;
+        case 270:
+          rx = wm1 - uy;
+          ry = ux;
+        default:
+          rx = ux;
+          ry = uy;
+      }
+      if (!frame.isNv21) {
+        final i = ry * stride + rx * 4; // b, g, r, a
+        out[o++] = b[i + 2];
+        out[o++] = b[i + 1];
+        out[o++] = b[i];
+      } else {
+        final luma = b[ry * stride + rx];
+        final uv = uvStart + (ry >> 1) * stride + (rx & ~1);
+        final v = b[uv] - 128;
+        final u = b[uv + 1] - 128;
+        out[o++] = (luma + 1.370705 * v).clamp(0, 255).toInt();
+        out[o++] = (luma - 0.698001 * v - 0.337633 * u).clamp(0, 255).toInt();
+        out[o++] = (luma + 1.732446 * u).clamp(0, 255).toInt();
       }
     }
-    return out;
   }
+  return out;
+}
 
-  final small = upright.width > job.selfieWidth
-      ? img.copyResize(upright, width: job.selfieWidth)
-      : upright;
-  return PreparedFace(
-    rgb(crop),
-    rgb(img.flipHorizontal(img.Image.from(crop))),
-    img.encodeJpg(small, quality: job.selfieQuality),
-  );
+/// [rgb] ([size]² pixels) flipped left to right.
+Uint8List mirrorRgb(Uint8List rgb, int size) {
+  final out = Uint8List(rgb.length);
+  for (var y = 0; y < size; y++) {
+    final row = y * size * 3;
+    for (var x = 0; x < size; x++) {
+      final from = row + x * 3;
+      final to = row + (size - 1 - x) * 3;
+      out[to] = rgb[from];
+      out[to + 1] = rgb[from + 1];
+      out[to + 2] = rgb[from + 2];
+    }
+  }
+  return out;
 }
 
 /// Raw camera pixels as an image: bgra8888 (iOS) or nv21 (Android).

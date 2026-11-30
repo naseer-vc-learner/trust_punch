@@ -10,6 +10,7 @@ import '../services/speech_service.dart';
 import '../store/attendance_store.dart';
 import 'approvals_screens.dart' show requestCorrectionFlow;
 import 'leave_screen.dart';
+import 'punch_result_screen.dart' show GateResultBanner, PunchResult;
 import 'shared_widgets.dart';
 
 /// The shared tablet at a site gate. Two buttons, pressed as the worker
@@ -28,12 +29,21 @@ class KioskHome extends StatefulWidget {
     required this.recognizer,
     required this.speech,
     required this.onSwitchRole,
+    this.debugRunPunch,
   });
 
   final AttendanceStore store;
   final FaceRecognizer recognizer;
   final SpeechService speech;
   final VoidCallback onSwitchRole;
+
+  /// Tests only: stands in for the scan (there is no camera in tests).
+  @visibleForTesting
+  final Future<PunchResult?> Function(PunchButton button)? debugRunPunch;
+
+  /// How long the last result stays above the buttons. Nobody waits for it:
+  /// the next person presses their button whenever they are ready.
+  static const resultShownFor = Duration(seconds: 6);
 
   @override
   State<KioskHome> createState() => _KioskHomeState();
@@ -65,6 +75,7 @@ class _KioskHomeState extends State<KioskHome> {
 
   @override
   void dispose() {
+    _resultTimer?.cancel();
     _lifecycle.dispose();
     unawaited(_release());
     super.dispose();
@@ -97,19 +108,41 @@ class _KioskHomeState extends State<KioskHome> {
   }
 
   Future<void> _punch(PunchButton button) async {
+    if (_punching) return;
     _punching = true;
+    // The previous person's result goes as soon as the next one starts.
+    _showResult(null);
     try {
-      await runPunch(
-        context,
-        store: store,
-        recognizer: recognizer,
-        speech: speech,
-        button: button,
-        // Only a camera that finished opening; otherwise the scan opens one.
-        camera: _camera,
-      );
+      final test = widget.debugRunPunch;
+      final result = test != null
+          ? await test(button)
+          : await runPunch(
+              context,
+              store: store,
+              recognizer: recognizer,
+              speech: speech,
+              button: button,
+              // Only a camera that finished opening; otherwise the scan
+              // opens one.
+              camera: _camera,
+              fullScreenResult: false,
+            );
+      if (result != null) _showResult(result);
     } finally {
       _punching = false;
+    }
+  }
+
+  PunchResult? _result;
+  Timer? _resultTimer;
+
+  void _showResult(PunchResult? result) {
+    _resultTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _result = result);
+    if (result != null) {
+      _resultTimer =
+          Timer(KioskHome.resultShownFor, () => _showResult(null));
     }
   }
 
@@ -132,7 +165,20 @@ class _KioskHomeState extends State<KioskHome> {
         builder: (context) => ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            const ClockCard(),
+            // The last result takes the clock's place for a few seconds;
+            // the buttons below stay where they are, and live.
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              child: switch (_result) {
+                final result? => GateResultBanner(
+                    key: ValueKey(result),
+                    result: result,
+                    lang: lang,
+                    onDismiss: () => _showResult(null),
+                  ),
+                null => const ClockCard(),
+              },
+            ),
             const SizedBox(height: 20),
             BigActionButton(
               color: const Color(0xFF00696D),

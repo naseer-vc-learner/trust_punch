@@ -17,8 +17,164 @@ const _red = Color(0xFFC62828);
 /// the photo just taken. Readable from a distance and without reading — the
 /// colour and the tick say it worked.
 ///
-/// Closes itself after [showFor] (or on any tap), so a gate phone is ready
-/// for the next person without anyone touching it.
+/// What a punch recorded, for the green screen (own phone) or the gate's
+/// result banner.
+class PunchResult {
+  const PunchResult({
+    required this.workerName,
+    required this.type,
+    required this.siteName,
+    required this.at,
+    this.photo,
+    this.timings,
+    this.autoCheckout,
+  });
+
+  final String workerName;
+  final PunchType type;
+  final String siteName;
+  final DateTime at;
+  final Future<Uint8List?>? photo;
+  final PunchTimings? timings;
+
+  /// "Gate A: automatic check-out at 11:50", when moving location closed
+  /// another one.
+  final String? autoCheckout;
+}
+
+/// "Started work", "Finished work", "On break", "Back at work".
+String punchActionLabel(String lang, PunchType type) => t(lang, switch (type) {
+      PunchType.checkIn => T.checkInLabel,
+      PunchType.checkOut => T.checkOutLabel,
+      PunchType.breakStart => T.onBreak,
+      PunchType.breakEnd => T.checkedIn,
+    });
+
+/// The gate phone's result: green, big enough to read from a step away,
+/// shown above the IN / OUT and BREAK buttons, which stay live, so the next
+/// person can press theirs at once instead of waiting for a full screen to
+/// close.
+class GateResultBanner extends StatelessWidget {
+  const GateResultBanner({
+    super.key,
+    required this.result,
+    required this.lang,
+    this.onDismiss,
+  });
+
+  final PunchResult result;
+  final String lang;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    const white = Colors.white;
+    final timings = result.timings;
+    return Material(
+      color: _green,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onDismiss,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Stack(
+                    alignment: Alignment.bottomRight,
+                    children: [
+                      FutureBuilder<Uint8List?>(
+                        future: result.photo,
+                        builder: (context, snapshot) {
+                          final photo = snapshot.data;
+                          return CircleAvatar(
+                            radius: 36,
+                            backgroundColor: Colors.white24,
+                            backgroundImage:
+                                photo == null ? null : MemoryImage(photo),
+                            child: photo == null
+                                ? const Icon(Icons.person,
+                                    size: 40, color: white)
+                                : null,
+                          );
+                        },
+                      ),
+                      const CircleAvatar(
+                        radius: 13,
+                        backgroundColor: white,
+                        child: Icon(Icons.check, size: 18, color: _green),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          result.workerName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: white,
+                            fontSize: 26,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        Text(
+                          punchActionLabel(lang, result.type),
+                          style: const TextStyle(color: white, fontSize: 20),
+                        ),
+                        Text(
+                          '${result.siteName} · '
+                          '${DateFormat('HH:mm').format(result.at)}',
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 16),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (timings != null)
+                    IconButton(
+                      tooltip: 'Timings',
+                      color: white,
+                      icon: const Icon(Icons.timer_outlined),
+                      onPressed: () => showModalBottomSheet<void>(
+                        context: context,
+                        backgroundColor: _green,
+                        builder: (context) => Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: PunchTimingsPanel(timings: timings),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (result.autoCheckout case final note?) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Icon(Icons.swap_horiz, color: white),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(note,
+                          style: const TextStyle(color: white, fontSize: 15)),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Closes itself after [showFor] (or on any tap).
 class PunchSuccessScreen extends StatefulWidget {
   const PunchSuccessScreen({
     super.key,
@@ -33,6 +189,19 @@ class PunchSuccessScreen extends StatefulWidget {
     this.showFor = const Duration(seconds: 5),
   });
 
+  PunchSuccessScreen.of(PunchResult result, {Key? key, required String lang})
+      : this(
+          key: key,
+          lang: lang,
+          workerName: result.workerName,
+          type: result.type,
+          siteName: result.siteName,
+          at: result.at,
+          photo: result.photo,
+          timings: result.timings,
+          autoCheckout: result.autoCheckout,
+        );
+
   /// Where the time went (debug and profile builds only).
   final PunchTimings? timings;
 
@@ -41,7 +210,10 @@ class PunchSuccessScreen extends StatefulWidget {
   final PunchType type;
   final String siteName;
   final DateTime at;
-  final Uint8List? photo;
+
+  /// The selfie, shown as soon as it is made (usually within a fraction of
+  /// a second of the screen appearing).
+  final Future<Uint8List?>? photo;
 
   /// "Gate A: automatic check-out at 11:50", when moving location closed
   /// another one.
@@ -82,13 +254,7 @@ class _PunchSuccessScreenState extends State<PunchSuccessScreen> {
   @override
   Widget build(BuildContext context) {
     final lang = widget.lang;
-    final action = t(lang, switch (widget.type) {
-      PunchType.checkIn => T.checkInLabel,
-      PunchType.checkOut => T.checkOutLabel,
-      PunchType.breakStart => T.onBreak,
-      PunchType.breakEnd => T.checkedIn,
-    });
-    final photo = widget.photo;
+    final action = punchActionLabel(lang, widget.type);
     const white = Colors.white;
 
     return Scaffold(
@@ -105,14 +271,20 @@ class _PunchSuccessScreenState extends State<PunchSuccessScreen> {
                 Stack(
                   alignment: Alignment.bottomRight,
                   children: [
-                    CircleAvatar(
-                      radius: 72,
-                      backgroundColor: Colors.white24,
-                      backgroundImage:
-                          photo == null ? null : MemoryImage(photo),
-                      child: photo == null
-                          ? const Icon(Icons.person, size: 72, color: white)
-                          : null,
+                    FutureBuilder<Uint8List?>(
+                      future: widget.photo,
+                      builder: (context, snapshot) {
+                        final photo = snapshot.data;
+                        return CircleAvatar(
+                          radius: 72,
+                          backgroundColor: Colors.white24,
+                          backgroundImage:
+                              photo == null ? null : MemoryImage(photo),
+                          child: photo == null
+                              ? const Icon(Icons.person, size: 72, color: white)
+                              : null,
+                        );
+                      },
                     ),
                     const CircleAvatar(
                       radius: 26,

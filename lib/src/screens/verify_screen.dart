@@ -47,8 +47,10 @@ class PunchIntent {
   final double longitude;
   final double distanceMeters;
 
-  /// Small JPEG of the check-in photo, kept as evidence on the punch.
-  final Uint8List? photo;
+  /// Small JPEG of the face, kept as evidence on the punch. From a liveness
+  /// frame it is still being made when the punch is saved (a match doesn't
+  /// need it); null inside means there is none.
+  final Future<Uint8List?>? photo;
 }
 
 enum _Stage { checking, blocked, liveness, matching, choosingProject }
@@ -123,7 +125,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
   LocationFix? _fix;
   Worker? _worker;
   bool _passed = false;
-  Uint8List? _photo;
+  Future<Uint8List?>? _photo;
 
   /// This attempt's stopwatch (debug and profile builds only); a retry
   /// starts a fresh one.
@@ -413,60 +415,70 @@ class _VerifyScreenState extends State<VerifyScreen> {
 
   bool _noFace = false;
 
-  /// Matches the best liveness frame (and, failing that, its mirror image,
-  /// in case the camera mirrors its stream but not its photos). Null when
-  /// there was no usable frame or no match: the photo path then decides.
+  /// Matches the kept liveness frames, most frontal first (the first one
+  /// also mirrored, in case the camera mirrors its stream but not its
+  /// photos). Every frame is of the face that passed liveness, and each try
+  /// must clear the same threshold and runner-up margin. Null when there was
+  /// no usable frame or none matched: the photo path then decides.
   Future<Identification?> _matchFromFrame(List<Worker> candidates) async {
-    final frame = _picker.frame;
-    final face = _picker.face;
-    if (frame == null || face == null) {
+    final frames = _picker.candidates;
+    if (frames.isEmpty) {
       _timings?.add('No frontal frame: using a photo', Duration.zero);
       return null;
     }
-    final parts = <(String, Duration)>[];
-    final fromFrame = await _time(
-      'Frame → face numbers',
-      () => widget.recognizer.embedFromFrame(frame, face,
-          onStep: (step, took) => parts.add((step, took))),
-    );
-    for (final (step, took) in parts) {
-      _timings?.add(step, took, detail: true);
-    }
-    final box = face.boundingBox;
-    _timings?.add(
-      'Frame ${frame.width}×${frame.height} turn ${frame.rotation}°, '
-      'face ${box.left.round()},${box.top.round()} '
-      '${box.width.round()}×${box.height.round()}',
-      Duration.zero,
-    );
-    if (fromFrame == null) return null;
-
     final scores = <String>[];
-    var match = _timeSync(
-      'Match face (${candidates.length} enrolled)',
-      () => widget.recognizer.identify(fromFrame.embedding, candidates),
-    );
-    scores.add('frame ${widget.recognizer.bestScore(fromFrame.embedding, candidates).toStringAsFixed(2)}');
-    if (match == null) {
-      final mirrored = _timeSync(
-          'Mirrored frame → numbers', () => widget.recognizer.embedMirrored(fromFrame));
+    Identification? match;
+    for (var n = 0; n < frames.length && match == null; n++) {
+      final kept = frames[n];
+      final which = frames.length == 1 ? '' : ', frame ${n + 1}';
+      // The crop and the model run are the whole of it, so they are steps
+      // (not details under one), and show in the console line too.
+      final fromFrame = await widget.recognizer.embedFromFrame(
+          kept.frame, kept.face,
+          onStep: (step, took) => _timings?.add('$step$which', took));
+      if (n == 0) {
+        final frame = kept.frame;
+        final box = kept.face.boundingBox;
+        _timings?.add(
+          'Frame ${frame.width}×${frame.height} turn ${frame.rotation}°, '
+          'face ${box.left.round()},${box.top.round()} '
+          '${box.width.round()}×${box.height.round()}',
+          Duration.zero,
+        );
+      }
+      if (fromFrame == null) continue;
+
       match = _timeSync(
-        'Match mirrored (${candidates.length} enrolled)',
-        () => widget.recognizer.identify(mirrored, candidates),
+        'Match face (${candidates.length} enrolled)$which',
+        () => widget.recognizer.identify(fromFrame.embedding, candidates),
       );
-      scores.add('mirrored ${widget.recognizer.bestScore(mirrored, candidates).toStringAsFixed(2)}');
+      scores.add('frame${which.isEmpty ? '' : ' ${n + 1}'} '
+          '${widget.recognizer.bestScore(fromFrame.embedding, candidates).toStringAsFixed(2)}');
+      if (match == null && n == 0) {
+        final mirrored = _timeSync('Mirrored frame → numbers',
+            () => widget.recognizer.embedMirrored(fromFrame));
+        match = _timeSync(
+          'Match mirrored (${candidates.length} enrolled)',
+          () => widget.recognizer.identify(mirrored, candidates),
+        );
+        scores.add('mirrored ${widget.recognizer.bestScore(mirrored, candidates).toStringAsFixed(2)}');
+      }
+      if (match != null) {
+        _timings?.add(
+            'Matched from frame${which.isEmpty ? '' : ' ${n + 1}'}, '
+            'score ${match.score.toStringAsFixed(2)}',
+            Duration.zero);
+        // Started now, in the background; saved with the punch when ready.
+        _photo = fromFrame.makeSelfie();
+      }
     }
-    // How close it came, against the ${faceMatchThreshold} needed: the number
-    // that says whether the frame path is working on this phone.
+    // How close it came, against the threshold needed: the numbers that
+    // say whether the frame path is working on this phone.
     _timings?.add(
         'Scores: ${scores.join(', ')} (need $faceMatchThreshold)', Duration.zero);
     if (match == null) {
-      _timings?.add('Frame did not match: trying a photo', Duration.zero);
-      return null;
+      _timings?.add('No frame matched: trying a photo', Duration.zero);
     }
-    _timings?.add(
-        'Matched from frame, score ${match.score.toStringAsFixed(2)}', Duration.zero);
-    _photo = fromFrame.selfie;
     return match;
   }
 
@@ -489,8 +501,9 @@ class _VerifyScreenState extends State<VerifyScreen> {
       }
       // Keep only a small copy, as evidence on the punch; the full-size
       // photo is deleted below whatever happens.
-      _photo = await _time(
+      final thumbnail = await _time(
           'Make selfie thumbnail', () => PunchPhotoStore.thumbnailOf(path));
+      _photo = Future.value(thumbnail);
     } finally {
       await _time('Delete photo', () => FaceRecognizer.discardPhoto(path));
     }
