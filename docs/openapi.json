@@ -3275,6 +3275,24 @@
             "title": "Lng",
             "type": "number"
           },
+          "matchMargin": {
+            "anyOf": [
+              {
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matchmargin"
+          },
+          "mockLocation": {
+            "default": false,
+            "title": "Mocklocation",
+            "type": "boolean"
+          },
           "offsetMinutes": {
             "maximum": 840.0,
             "minimum": -840.0,
@@ -3292,6 +3310,11 @@
               }
             ],
             "title": "Replaces"
+          },
+          "rooted": {
+            "default": false,
+            "title": "Rooted",
+            "type": "boolean"
           },
           "siteId": {
             "maxLength": 100,
@@ -8435,6 +8458,137 @@
         "summary": "Me",
         "tags": [
           "devices"
+        ]
+      }
+    },
+    "/v1/devices/me/open-session": {
+      "get": {
+        "description": "Whether the worker is checked in right now, and on which phone. The\nworker is the phone's own id for them, which is what its punches carry.",
+        "operationId": "open_session_v1_devices_me_open_session_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "workerId",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Workerid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "day",
+            "required": true,
+            "schema": {
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+              "title": "Day",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenSession"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request could not be understood"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not signed in, or the sign-in or device token is no longer valid"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Signed in, but not allowed to do this"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Not found, or not in this person's company or scope"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Cannot be done in the current state"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "The request is not valid"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Too many attempts; wait and try again"
+          }
+        },
+        "summary": "Open Session",
+        "tags": [
+          "attendance"
         ]
       }
     },
@@ -15221,7 +15375,7 @@
         ]
       }
     },
-    "/v1/punches/batch": {
+    "/v1/punches:batch": {
       "post": {
         "description": "Stores each punch once and returns what happened to each.",
         "operationId": "upload_punches_v1_punches_batch_post",
@@ -21719,137 +21873,6 @@
         "summary": "Update Weekly Off",
         "tags": [
           "shifts"
-        ]
-      }
-    },
-    "/v1/workers/{worker_id}/open-session": {
-      "get": {
-        "description": "Whether the worker is checked in right now, and on which phone.",
-        "operationId": "open_session_v1_workers__worker_id__open_session_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "worker_id",
-            "required": true,
-            "schema": {
-              "maxLength": 100,
-              "minLength": 1,
-              "title": "Worker Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "day",
-            "required": true,
-            "schema": {
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-              "title": "Day",
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "authorization",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Authorization"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OpenSession"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "The request could not be understood"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Not signed in, or the sign-in or device token is no longer valid"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Signed in, but not allowed to do this"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Not found, or not in this person's company or scope"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Cannot be done in the current state"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "The request is not valid"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            },
-            "description": "Too many attempts; wait and try again"
-          }
-        },
-        "summary": "Open Session",
-        "tags": [
-          "attendance"
         ]
       }
     }

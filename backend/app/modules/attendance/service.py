@@ -1,41 +1,120 @@
-"""Storing punches once, and re-checking what the phone claims.
+"""Storing punches once, resolving who and where on the company's roster, and
+re-checking what the phone claims.
 
 The phone stays the place where attendance happens (face, liveness, GPS);
 the server keeps its own copy and flags what does not add up (checks.py).
-Flags are for a supervisor, never refusals.
+Flags are for a supervisor, never refusals: an honest punch is not lost because
+the phone's clock drifted or its person is not on the roster yet. Only two things
+are refused, and never stored: a punch id already used by someone else, and a
+punch for the wrong person on a phone that belongs to one person.
+
+Everything is the calling device's own company: its roster, its sites, its
+punches. Another company's phone cannot see or collide with any of it.
 """
 
-import sqlite3
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import Connection, RowMapping
+
+from app.modules.employees import service as employees
+from app.modules.org import service as org
+
 from . import checks, repo
-from .schemas import OpenSession, PunchBatch, Rejected, UploadResult
+from .schemas import OpenSession, PunchBatch, PunchIn, Rejected, UploadResult
+
+WRONG_PERSON = "wrong_person"  # the phone belongs to someone else
+NO_EMPLOYEE_RECORD = "no_employee_record"  # the phone's owner has no employee record
+CONFLICT = "conflict"  # the id is already used by a different punch
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def open_session(conn: sqlite3.Connection, worker_id: str, day: str, device_id: str) -> OpenSession:
-    """Whether [worker_id] is checked in right now, and whether on [device_id].
+def open_session(conn: Connection, device: RowMapping, worker_id: str, day: str) -> OpenSession:
+    """Whether [worker_id] is checked in right now, and whether on this phone.
 
     A phone asks before punching, so one person cannot be on the clock on
     the gate phone and their own phone at once. [day] is the phone's local
-    date. Only what has reached the server counts.
+    date. Only what has reached the server counts, and only this company's.
     """
-    _, phone = checks.session_phones(repo.day_rows(conn, worker_id, day))
+    rows = repo.day_rows(conn, device["tenant_id"], worker_id, day)
+    _, phone = checks.session_phones(rows)
     if phone is None:
         return OpenSession(open=False, onThisPhone=False)
-    return OpenSession(open=True, onThisPhone=phone == device_id)
+    return OpenSession(open=True, onThisPhone=phone == device["id"])
 
 
-def upload(conn: sqlite3.Connection, batch: PunchBatch, device_id: str) -> UploadResult:
+class _Roster:
+    """What one batch needs from the company's roster, looked up once."""
+
+    def __init__(self, conn: Connection, device: RowMapping) -> None:
+        self.conn = conn
+        self.tenant = device["tenant_id"]
+        self._people: dict[str, RowMapping | None] = {}
+        self._zones: list[RowMapping] | None = None
+        self._known_sites: dict[str, bool] = {}
+        bound_user = device["bound_user_id"]
+        self.owner: RowMapping | None = (
+            employees.for_user(conn, self.tenant, bound_user) if bound_user else None
+        )
+        self.bound = bound_user is not None
+
+    def person(self, ref: str) -> RowMapping | None:
+        if ref not in self._people:
+            self._people[ref] = employees.find_for_punch(self.conn, self.tenant, ref)
+        return self._people[ref]
+
+    def place(self, site_id: str, lat: float, lng: float) -> str | None:
+        """The company's site this punch is at: the one the phone named if the
+        company has it, otherwise whichever site's zone the position is in."""
+        if site_id not in self._known_sites:
+            self._known_sites[site_id] = org.site_exists(self.conn, self.tenant, site_id)
+        if self._known_sites[site_id]:
+            return site_id
+        if self._zones is None:
+            self._zones = org.zones_of_open_sites(self.conn, self.tenant)
+        return checks.place_for(lat, lng, self._zones)
+
+
+def _who(roster: _Roster, p: PunchIn) -> tuple[RowMapping | None, str | None, list[str]]:
+    """(person, refusal, flags) for one punch."""
+    named = roster.person(p.employeeId)
+    person: RowMapping | None
+    if roster.bound:
+        if roster.owner is None:
+            return None, NO_EMPLOYEE_RECORD, []
+        if named is not None and named["id"] != roster.owner["id"]:
+            return None, WRONG_PERSON, []
+        person = roster.owner  # identity comes from whose phone it is
+    else:
+        person = named
+    flags: list[str] = []
+    if person is None:
+        flags.append(checks.UNKNOWN_EMPLOYEE)
+    elif person["status"] != "active":
+        flags.append(checks.INACTIVE_EMPLOYEE)
+    return person, None, flags
+
+
+def _is_same(existing: RowMapping, tenant: str, device_id: str, p: PunchIn) -> bool:
+    return (
+        existing["tenant_id"] == tenant
+        and existing["device_id"] == device_id
+        and existing["type"] == p.type
+        and existing["at_utc"] == p.at.astimezone(UTC).isoformat()
+        and existing["worker_id"] == p.workerId
+    )
+
+
+def upload(conn: Connection, device: RowMapping, batch: PunchBatch) -> UploadResult:
     """Stores each punch once and says what happened to each.
 
     accepted: stored now; duplicates: already stored (a resend after a lost
     answer), counted as done; rejected: never stored, with the reason.
     flags: the server's own findings for accepted punches.
     """
+    tenant, device_id = device["tenant_id"], device["id"]
     received = _now()
     skew = (batch.sentAt - received).total_seconds()
     accepted: list[str] = []
@@ -43,87 +122,92 @@ def upload(conn: sqlite3.Connection, batch: PunchBatch, device_id: str) -> Uploa
     rejected: list[Rejected] = []
     days: set[tuple[str, str]] = set()
 
-    conn.execute("BEGIN IMMEDIATE")
+    # One writer at a time, so two phones sending the same day cannot interleave.
+    conn.exec_driver_sql("BEGIN IMMEDIATE")
     try:
+        roster = _Roster(conn, device)
         for p in batch.punches:
             pid = str(p.id)
             at_utc = p.at.astimezone(UTC)
             existing = repo.punch_identity(conn, pid)
             if existing is not None:
-                same = (
-                    existing["device_id"] == device_id
-                    and existing["type"] == p.type
-                    and existing["at_utc"] == at_utc.isoformat()
-                    and existing["worker_id"] == p.workerId
-                )
-                if same:
+                if _is_same(existing, tenant, device_id, p):
                     duplicates.append(pid)
-                else:
-                    rejected.append(Rejected(id=pid, reason="conflict"))
+                else:  # also another company's id: nothing is said about whose
+                    rejected.append(Rejected(id=pid, reason=CONFLICT))
                 continue
 
-            flags: list[str] = []
+            person, refusal, flags = _who(roster, p)
+            if refusal:
+                rejected.append(Rejected(id=pid, reason=refusal))
+                continue
+
             if abs(skew) > checks.CLOCK_TOLERANCE_S:
                 flags.append(checks.CLOCK_SKEW)
             if at_utc > received + timedelta(seconds=checks.CLOCK_TOLERANCE_S):
                 flags.append(checks.FUTURE_TIME)
+            flags += checks.phone_flags(p.rooted, p.mockLocation, p.matchMargin)
             if p.siteLat is not None and p.siteLng is not None:
                 if not (p.auto or p.corrected):
                     flags += checks.location_flags(p.lat, p.lng, p.distance, p.siteLat, p.siteLng)
-                known = repo.site(conn, p.siteId)
+                known = repo.reported_site(conn, tenant, p.siteId)
                 if known is None:
-                    repo.insert_site(
-                        conn,
-                        p.siteId,
-                        p.siteName,
-                        p.siteLat,
-                        p.siteLng,
-                        received.isoformat(),
-                        device_id,
-                    )
+                    repo.insert_reported_site(
+                        conn, tenant, p.siteId, p.siteName, p.siteLat, p.siteLng,
+                        received.isoformat(), device_id,
+                    )  # fmt: skip
                 elif (
                     checks.haversine_m(known["lat"], known["lng"], p.siteLat, p.siteLng)
                     > checks.GEOFENCE_M
                 ):
                     flags.append(checks.SITE_MOVED)
+            place = roster.place(p.siteId, p.lat, p.lng)
+            if place is None:
+                flags.append(checks.UNKNOWN_SITE)
 
             local_day = (at_utc + timedelta(minutes=p.offsetMinutes)).date().isoformat()
             repo.insert_punch(
                 conn,
-                (
-                    pid,
-                    device_id,
-                    p.workerId,
-                    p.employeeId,
-                    p.workerName,
-                    p.siteId,
-                    p.siteName,
-                    p.type,
-                    at_utc.isoformat(),
-                    p.offsetMinutes,
-                    local_day,
-                    p.lat,
-                    p.lng,
-                    p.distance,
-                    int(p.auto),
-                    int(p.corrected),
-                    int(p.clockSuspect),
-                    str(p.replaces) if p.replaces else None,
-                    received.isoformat(),
-                    skew,
-                    ",".join(flags),
-                    p.via,
-                ),
+                {
+                    "id": pid,
+                    "tenant_id": tenant,
+                    "device_id": device_id,
+                    "worker_id": p.workerId,
+                    "employee_id": p.employeeId,
+                    "worker_name": p.workerName,
+                    "site_id": p.siteId,
+                    "site_name": p.siteName,
+                    "type": p.type,
+                    "at_utc": at_utc.isoformat(),
+                    "offset_minutes": p.offsetMinutes,
+                    "local_day": local_day,
+                    "lat": p.lat,
+                    "lng": p.lng,
+                    "distance": p.distance,
+                    "auto": int(p.auto),
+                    "corrected": int(p.corrected),
+                    "clock_suspect": int(p.clockSuspect),
+                    "replaces": str(p.replaces) if p.replaces else None,
+                    "received_at": received.isoformat(),
+                    "clock_skew_s": skew,
+                    "flags": ",".join(dict.fromkeys(flags)),
+                    "via": p.via,
+                    "person_id": person["id"] if person is not None else None,
+                    "place_id": place,
+                    "rooted": int(p.rooted),
+                    "mock_location": int(p.mockLocation),
+                    "match_margin": p.matchMargin,
+                },
             )
             if p.replaces:
-                repo.supersede(conn, str(p.replaces), pid)
+                repo.supersede(conn, tenant, str(p.replaces), pid)
             accepted.append(pid)
             days.add((p.workerId, local_day))
 
-        # The day as the server now holds it, from every phone: a punch that
+        # The day as the company now holds it, from every phone: a punch that
         # breaks the sequence is flagged (e.g. checked in on two phones).
         for worker_id, day in days:
-            rows = repo.day_rows(conn, worker_id, day)
+            rows = repo.day_rows(conn, tenant, worker_id, day)
             marks: dict[int, list[str]] = {}
             bad = checks.first_out_of_order([r["type"] for r in rows])
             if bad is not None:
@@ -131,14 +215,19 @@ def upload(conn: sqlite3.Connection, batch: PunchBatch, device_id: str) -> Uploa
             other, _ = checks.session_phones(rows)
             for i in other:
                 marks.setdefault(i, []).append(checks.OTHER_PHONE)
-            for i, new in marks.items():
-                merged = rows[i]["flags"]
-                for flag in new:
+            # Read the day afresh each time: a gap that a later piece filled in
+            # (a week sent in parts) must not leave its flag behind.
+            for i, row in enumerate(rows):
+                merged = row["flags"]
+                for flag in (checks.OUT_OF_ORDER, checks.OTHER_PHONE):
+                    merged = checks.remove_flag(merged, flag)
+                for flag in marks.get(i, []):
                     merged = checks.add_flag(merged, flag)
-                repo.set_flags(conn, rows[i]["id"], merged)
-        conn.execute("COMMIT")
+                if merged != row["flags"]:
+                    repo.set_flags(conn, row["id"], merged)
+        conn.commit()
     except Exception:
-        conn.execute("ROLLBACK")
+        conn.rollback()
         raise
 
     flagged: dict[str, list[str]] = {}
@@ -156,5 +245,5 @@ def upload(conn: sqlite3.Connection, batch: PunchBatch, device_id: str) -> Uploa
     )
 
 
-def report_day(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row]:
-    return repo.report_day(conn, day)
+def report_day(conn: Connection, tenant_id: str, day: str) -> list[RowMapping]:
+    return repo.report_day(conn, tenant_id, day)

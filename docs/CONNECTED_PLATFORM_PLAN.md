@@ -71,7 +71,7 @@ exact commands, git included.
 | Demo app | Complete offline app: roles, face + liveness, GPS geofence, projects, shifts, leave, corrections, overtime, SQLite storage |
 | Connected flavour | Android `connected` flavour and iOS `connected` scheme, separate app id (`.connected`), entry `lib/main_connected.dart` |
 | Connected code | `lib/src/connected/`: `server_api.dart` (HTTPS only; plain HTTP to loopback only), `device_token.dart` (Keychain/Keystore), `punch_sync.dart` (upload queue), `server_panel.dart` (pairing UI) |
-| Server | FastAPI 0.165 + SQLite: `/health`, `/devices/pair`, `/devices/me`, `/workers/{id}/open-session`, `/punches/batch` |
+| Server | FastAPI 0.165 + SQLite: `/health`, `/devices/pair`, `/devices/me`, `/workers/{id}/open-session`, `/punches/batch` (the Day 0 starting point; all under `/v1` since Day 11) |
 | Server checks | Clock skew, future time, far from site, distance mismatch, site moved, out-of-order day; flags only, never refusals |
 | Server security | HTTPS with a dev CA, one-time pairing codes (10 min, lockout), SHA-256-hashed device tokens, strict input models, 2 MB body limit, docs off by default |
 | Tests | Flutter tests incl. `connected_test`, `server_panel_test`, `real_server_test` (e2e, runs when a server is set); backend `pytest` (health, pairing, punches) |
@@ -469,8 +469,8 @@ A person can hold several role assignments, each with its own scope. Example: a 
 |---|---|---|---|---|
 | GET | `/v1/sync/roster` | Sites, zones, shifts, projects, jobs, people this person may see, and their own shifts (ETag; a kiosk's version comes with Day 16) | `sites.read` (each part by its own permission) | Built → D-9 |
 | GET | `/v1/sync/config` | Published policy version, holidays, app settings | session or kiosk | D-12 |
-| POST | `/punches/batch` → `/v1/punches:batch` | Upload up to 500 punches; idempotent by id; returns per-punch flags | `punch.create` / kiosk | Built → D-11 |
-| GET | `/workers/{id}/open-session` → `/v1/employees/{id}/open-session` | Is this person on the clock somewhere | `attendance.read` / kiosk | Built → D-11 |
+| POST | `/v1/punches:batch` | Upload up to 500 punches; idempotent by id; roster identity, device binding; returns per-punch flags | device token | Built → D-11 |
+| GET | `/v1/devices/me/open-session?workerId=` | Is this worker on the clock somewhere (this company) | device token | Built → D-11 |
 | GET | `/v1/punches` | Punches by employee / site / day range | `attendance.read` | D-11 |
 | GET | `/v1/attendance/days` | Computed day records (worked, break, travel, late, early, OT, flags) | `attendance.read` | D-13 |
 | GET | `/v1/attendance/live` | Live board: on site, on break, late, absent, at another site | `attendance.live` | D-13 |
@@ -1753,33 +1753,99 @@ Start Day 11 only after it says MERGED.
 
 ### Day 11 — Punches v1: identity from the roster, offline ≥ 7 days
 
-**Build**
-- `POST /v1/punches:batch`:
-  - Employee and site are resolved from the server roster.
-  - Device binding is enforced.
-  - Keep today's checks and flags; add new flags `rooted_device`, `mock_location`, `low_match_margin`.
-- **App:**
-  - The upload queue survives 7+ days and 10,000 punches.
-  - Exponential back-off; switches to `/v1`.
-- **Remove the legacy paths** (`/punches/batch`, `/devices/pair`, `/devices/me`, `/workers/...`) now that no app uses them.
+**Built** (written and verified; you run the commands below):
 
-**Tests:** 7-day offline simulation (punches made over 7 days, then one sync: no duplicates, order kept); replaying a batch (idempotent); a punch from another tenant's device.
+*Server* (`app/modules/attendance/`, migration 0011)
+- **`POST /v1/punches:batch`** (replaces `/punches/batch`) and **`GET /v1/devices/me/open-session?workerId=…&day=…`** (replaces `/workers/{id}/open-session`). Both are for a paired phone and act **only inside that phone's company**: its roster, its sites, its punches. They are rebuilt on SQLAlchemy like the rest (the last data module on raw sqlite3).
+- **Who and where come from the roster.** The punch's `employeeId` is matched to an employee code or id of the phone's company (ignoring case and spaces); the place is the phone's site id if the company has that site, otherwise the **nearest site zone the position falls in** (archived sites excluded). What is found is stored on the punch (`person_id`, `place_id`). A person or place the roster doesn't have is **kept and flagged** (`unknown_employee`, `unknown_site`), never lost; a leaver's punch is kept and flagged `inactive_employee`.
+- **Device binding is enforced.** A phone bound to one person (Day 9) speaks only for them: its punches are theirs whatever they name, and a punch naming another employee is **refused** (`wrong_person`, not stored); an owner with no employee record is refused too (`no_employee_record`). An unbound gate phone may punch anyone on its company's roster. A punch id that already belongs to a different punch (or another company's) is `conflict`. Everything else stays "flag, never refuse".
+- **New flags** from what the phone reports about itself, three optional fields of a punch: `rooted` → `rooted_device`, `mockLocation` → `mock_location`, `matchMargin` (gate phones: how far the best face was ahead of the runner-up) below 0.10 → `low_match_margin`. The existing checks (clock skew, future time, far from site, distance mismatch, site moved, out of order, other phone) are unchanged.
+- **A week offline arrives once and in order.** A batch is any age, in any order, in any number of pieces (up to 500 each); every punch is stored once (a resend is a duplicate); and **each day is re-read whole after every batch**, so an `out_of_order` or `other_phone` flag caused only by a gap that a later piece filled in goes away. (This was a real bug the new shuffled-arrival test found: such flags used to stay for ever.)
+- **Legacy routes are gone** (`/devices/pair`, `/devices/me`, `/punches/batch`, `/workers/…`, and the `/v1/punches/batch` spelling): they answer 404 (tested), and the legacy-routes `xfail` from Day 10 is retired with real cross-company tests. The nightly workflow's pairing call moved to `/v1`.
+- **Stricter bodies:** `auto`, `corrected`, `clockSuspect`, `rooted`, `mockLocation` accept only real booleans.
+
+*Phone* (connected app only)
+- Calls `/v1/devices/pair`, `/v1/punches:batch` and `/v1/devices/me/open-session`.
+- **Exponential back-off:** after a failed attempt the phone's own tries (the one-minute timer, a new punch) wait 30 s, then 1, 2, 4, 8, 16 min, then 30 min at most, until one gets through; "Send now" always tries. A phone that is not paired is never backed off. The panel says "trying again in …".
+- **The queue** (the outbox in the phone's database) was already durable; it is now tested at **a week offline** (28 punches over 7 days with the server down: none lost, one sync sends all, once, in the order they happened) and **10,000 waiting punches** (50 batches of 200, each once).
+
+*Tests:* backend **1696** (nothing expected to fail); Flutter **298** (3 skipped) plus 3 real-server tests (the real-server test now punches as the seeded roster person: no flags at the gate, `far_from_site` and friends 1 km away). I broke the code on purpose in **26** ways (identity from the owner's phone, wrong person accepted, unknown/left person or unknown site unflagged, another company's id treated as a duplicate, the phone's reports ignored, stale order flags, punches stored under the default company, open-session or corrections or people or sites crossing companies, archived sites matching, case-sensitive codes, first zone instead of nearest, margin boundary, rooted unflagged, an old path served again; phone: back-off never reset or never applied or unlimited, an unpaired phone backed off, the old upload path, open-session without the worker): 24 were caught at once; **two were missed** (another company's id counted as a resend, and another company's site zone placing a punch) and now have their own tests, which then catch them.
+
+**Differences from the plan**
+- **Open-session is `GET /v1/devices/me/open-session?workerId=`**, not `/v1/employees/{id}/open-session`: the phone still knows its own worker ids until punching reads the roster. It is device-authenticated and company-scoped.
+- **`/v1/punches:batch` does not yet reject a punch from a bound phone for a site the person isn't assigned to,** nor look at shifts: that is the policy engine (Day 12–13).
+- The three new flags work server-side now, but **the phone does not send `rooted`, `mockLocation` or `matchMargin` yet**: they need new columns on the shared punch table (which the demo app also uses). They come with the mobile hardening day (21). Until then those flags can only come from a modified phone.
+
+**Honest limits**
+- **Punching still uses the phone's own workers.** The server matches a punch to the roster by the worker's **Employee ID**, so enter the employee's code from the roster when enrolling a worker; otherwise the punch is stored and flagged `unknown_employee` (nothing is lost). Feeding the phone's workers from the roster is the Day 13+ app work.
+- **Not tried on the iPhone by me.** Tested with a loopback fake server, a real server and 10,000 queued punches; the first run on the phone is yours.
+- **Back-off has no random jitter,** so many phones coming back after one outage retry at the same moments; add jitter before a large fleet.
+- **`reported_sites` is keyed by the phone's site id alone** (older table), so two companies using the same phone-made id would share the "site moved" hint. Harmless (it is a hint) and ids are UUIDs; fixed when that table is folded into the roster.
+- The phone keeps only the last 35 days in memory; the outbox is in the database, so a longer outage still sends everything, but screens show only recent days.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-11-punches-v1
-cd backend && .venv/bin/pytest -q tests/api/test_punches.py && cd ..
-flutter test test/connected_test.dart
+cd ~/Developer/work/trust_punch
+git branch --show-current                                      # expect: day-11-punches-v1
+bash tool/check_demo_isolation.sh && dart analyze lib test && flutter test    # expect: 298 passed, 3 skipped
+cd backend
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1696 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day11 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0011 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
 ```
 
-**Conclusion:** staff can clock in offline for a week and sync later with no duplicates; legacy routes are gone (API9).
+**Try it on the phone** (same throwaway company as Days 9–10). The seed's roster person is `E2E-E1` at "E2E Gate" (25.2048, 55.2708):
 
 ```bash
-git add backend/app/modules/attendance backend/app/main.py backend/tests lib/src/connected test/ docs/openapi.json
-git commit -m "feat(attendance): v1 punch upload bound to roster and device, 7-day offline queue, legacy routes removed"
-git push -u origin day-11-punches-v1 && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+cd ~/Developer/work/trust_punch/backend
+export TRUSTPUNCH_DB=/tmp/tp-phone.db
+rm -f /tmp/tp-phone.db*
+export TRUSTPUNCH_TEST_PASSWORD='choose-a-password-12+-chars'
+.venv/bin/python scripts/seed_e2e.py
+scripts/run-dev.sh                           # leave running (second terminal); note the pairing code it prints
+# first terminal:
+cd ~/Developer/work/trust_punch
+pkill -f "dartvm.*run -d"; pkill -f "devicectl device process launch"
+flutter run -d 00008101-00042D461105001E --flavor connected -t lib/main_connected.dart \
+  --dart-define=API_BASE_URL=https://$(ipconfig getifaddr en0):8443 \
+  --dart-define=API_DEV_CA=$(base64 -i backend/certs/dev-ca.pem)
 ```
+
+In the app: pair the phone with the code, enrol a worker with Employee ID `E2E-E1`, punch in (it has to be near the gate, or use the supervisor's "type coordinates" for a location at 25.2048, 55.2708). Then on the Mac: `cd backend && TRUSTPUNCH_DB=/tmp/tp-phone.db .venv/bin/python -m app.cli report $(date +%F)` shows the punch with no flags. Turn the server off, punch twice, turn it on: the panel says "trying again in …" and then sends both once.
+
+**Conclusion:**
+- Staff can punch offline for a week and sync later with no duplicates and the order kept; the queue holds 10,000.
+- Punches are tied to the company's own people and sites, and a one-person phone speaks only for that person.
+- The first app's routes are gone (API9, improper inventory); a company can't see or collide with another's punches.
+
+```bash
+git add backend/app backend/migrations backend/tests backend/README.md lib test \
+        docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ .github/workflows/security.yml CLAUDE.md
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(attendance): v1 punch upload tied to the company's roster and bound phones, new flags, 7-day offline queue with back-off, legacy routes removed" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-11-punches-v1
+gh pr create --fill --base main
+gh pr checks --watch
+```
+
+**Then, only when every required check shows pass:**
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Start Day 12 only after it says MERGED.
+
+---
 
 ### Day 12 — Policy engine
 

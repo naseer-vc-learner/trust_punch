@@ -133,7 +133,7 @@ jobs:
           nohup uvicorn app.main:app --host 127.0.0.1 --port 8765 > "$RUNNER_TEMP/server.log" 2>&1 &
           for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8765/health && break; sleep 1; done
           CODE=$(python -m app.cli pair-code | grep -o '[0-9]\{6\}' | head -1)
-          TOKEN=$(curl -fsS -X POST http://127.0.0.1:8765/devices/pair \
+          TOKEN=$(curl -fsS -X POST http://127.0.0.1:8765/v1/devices/pair \
             -H 'Content-Type: application/json' \
             -d "{\"code\":\"$CODE\",\"deviceName\":\"ci-fuzzer\",\"platform\":\"other\"}" \
             | python -c 'import sys,json;print(json.load(sys.stdin)["token"])')

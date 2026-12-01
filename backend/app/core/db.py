@@ -6,11 +6,10 @@ revision; the server runs it at start-up and the CLI before every command.
 
 Two ways in:
 
-- New modules (users, auth, ...) use SQLAlchemy Core: tables are declared
-  on `metadata` in each module's models.py and queried through `get_conn()`.
-  That code runs unchanged on PostgreSQL later.
-- Older modules (devices, attendance) still use sqlite3 through `connect()`
-  until their day in the plan rebuilds them.
+- Modules use SQLAlchemy Core: tables are declared on `metadata` in each
+  module's models.py (older ones still await theirs) and queried through
+  `get_conn()`. That code runs unchanged on PostgreSQL later.
+- `connect()` is a plain sqlite3 connection, kept only for the readiness check.
 
 SQLAlchemy connections "commit as you go": a service calls `conn.commit()`
 when its work is done; anything not committed is rolled back when the
@@ -88,15 +87,6 @@ def connect(path: str | None = None) -> sqlite3.Connection:
     return conn
 
 
-def get_db() -> Iterator[sqlite3.Connection]:
-    """FastAPI dependency: one sqlite3 connection per request (older modules)."""
-    conn = connect()
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
 def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
     cur = dbapi_conn.cursor()
     cur.execute("PRAGMA journal_mode = WAL")
@@ -134,7 +124,3 @@ def get_conn() -> Iterator[Connection]:
 
 
 Conn = Annotated[Connection, Depends(get_conn)]
-
-# The older raw-SQL connection, still used by the punch upload until it is
-# rebuilt on the roster (plan, Day 11). New code uses Conn.
-Db = Annotated[sqlite3.Connection, Depends(get_db)]

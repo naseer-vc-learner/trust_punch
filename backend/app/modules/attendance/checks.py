@@ -8,6 +8,7 @@ the phone's clock drifted.
 
 import math
 from collections.abc import Sequence
+from typing import Any
 
 # Same numbers as the app.
 GEOFENCE_M = 50.0
@@ -22,6 +23,16 @@ DISTANCE_MISMATCH = "distance_mismatch"  # reported distance is not the real one
 SITE_MOVED = "site_moved"  # location reported somewhere new
 OUT_OF_ORDER = "out_of_order"  # breaks in → (break)* → out for that day
 OTHER_PHONE = "other_phone"  # a session continued on a different phone
+UNKNOWN_EMPLOYEE = "unknown_employee"  # the company's roster has no such person
+INACTIVE_EMPLOYEE = "inactive_employee"  # the person has left or been deactivated
+UNKNOWN_SITE = "unknown_site"  # the punch is at no site of the company
+ROOTED_DEVICE = "rooted_device"  # the phone says it is rooted or jailbroken
+MOCK_LOCATION = "mock_location"  # the phone says the location was faked
+LOW_MATCH_MARGIN = "low_match_margin"  # the face was barely ahead of the runner-up
+
+# The app accepts a gate match 0.06 ahead of the runner-up; one this close is
+# worth a supervisor's glance. Untuned, like the app's own thresholds.
+LOW_MARGIN = 0.10
 
 
 def haversine_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -105,3 +116,29 @@ def add_flag(flags: str, flag: str) -> str:
     if flag not in parts:
         parts.append(flag)
     return ",".join(parts)
+
+
+def phone_flags(rooted: bool, mock_location: bool, match_margin: float | None) -> list[str]:
+    """What the phone itself reports about the punch."""
+    flags = []
+    if rooted:
+        flags.append(ROOTED_DEVICE)
+    if mock_location:
+        flags.append(MOCK_LOCATION)
+    if match_margin is not None and match_margin < LOW_MARGIN:
+        flags.append(LOW_MATCH_MARGIN)
+    return flags
+
+
+def place_for(lat: float, lng: float, zones: Sequence[Any]) -> str | None:
+    """The site whose zone the position falls in (the nearest if several), or None."""
+    best: tuple[float, str] | None = None
+    for z in zones:
+        d = haversine_m(lat, lng, z["lat"], z["lng"])
+        if d <= z["radius_m"] and (best is None or d < best[0]):
+            best = (d, z["site_id"])
+    return best[1] if best else None
+
+
+def remove_flag(flags: str, flag: str) -> str:
+    return ",".join(f for f in flags.split(",") if f and f != flag)
