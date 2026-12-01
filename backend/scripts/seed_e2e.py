@@ -58,10 +58,14 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    problems = users.password_problems(password, USERNAME)
-    if problems:
+    if users.password_problems(password, USERNAME):
         # Checked before anything is made, so a refusal leaves the database empty.
-        print("Refusing: choose a stronger password: " + "; ".join(problems), file=sys.stderr)
+        # A fixed message: nothing worked out from the password is ever printed.
+        print(
+            "Refusing: choose a stronger password (at least 12 characters, not a "
+            "common or simple one, and not containing the user name).",
+            file=sys.stderr,
+        )
         return 1
     tenant = DEFAULT_TENANT_ID
     with engine().connect() as conn:
