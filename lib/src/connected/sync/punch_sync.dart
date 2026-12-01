@@ -3,12 +3,12 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-import '../demo/demo_data.dart' show isDemoId;
-import '../models/attendance.dart';
-import '../store/attendance_database.dart';
-import '../store/attendance_store.dart';
-import 'device_token.dart';
-import 'server_api.dart';
+import '../../demo/demo_data.dart' show isDemoId;
+import '../../models/attendance.dart';
+import '../../store/attendance_database.dart';
+import '../../store/attendance_store.dart';
+import '../core/session/device_token.dart';
+import '../core/api/server_api.dart';
 
 /// Sends the phone's punches to the server, when it can.
 ///
@@ -106,8 +106,8 @@ class PunchSync extends ChangeNotifier {
       platform: Platform.isIOS
           ? 'ios'
           : Platform.isAndroid
-              ? 'android'
-              : 'other',
+          ? 'android'
+          : 'other',
     );
     await tokens.write(token);
     _token = token;
@@ -184,10 +184,13 @@ class PunchSync extends ChangeNotifier {
         ];
         if (real.isEmpty) continue;
 
-        final result =
-            await api.uploadPunches(token, [for (final p in real) toServer(p)]);
-        store.markSent(
-            [...result.accepted, ...result.duplicates], AttendanceDatabase.uploaded);
+        final result = await api.uploadPunches(token, [
+          for (final p in real) toServer(p),
+        ]);
+        store.markSent([
+          ...result.accepted,
+          ...result.duplicates,
+        ], AttendanceDatabase.uploaded);
         if (result.rejected.isNotEmpty) {
           store.markSent(result.rejected.keys, AttendanceDatabase.refused);
         }
@@ -206,7 +209,9 @@ class PunchSync extends ChangeNotifier {
         };
         if (real.any((p) => !answered.contains(p.id))) {
           throw const ServerException(
-              ServerProblem.other, 'Server did not answer for every punch');
+            ServerProblem.other,
+            'Server did not answer for every punch',
+          );
         }
       }
     } on ServerException catch (e) {

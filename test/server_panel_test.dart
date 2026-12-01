@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:trust_punch/src/connected/device_token.dart';
-import 'package:trust_punch/src/connected/punch_sync.dart';
-import 'package:trust_punch/src/connected/server_api.dart';
-import 'package:trust_punch/src/connected/server_panel.dart';
+import 'package:trust_punch/src/connected/core/session/device_token.dart';
+import 'package:trust_punch/src/connected/sync/punch_sync.dart';
+import 'package:trust_punch/src/connected/core/api/server_api.dart';
+import 'package:trust_punch/src/connected/features/server_panel.dart';
 import 'package:trust_punch/src/services/supervisor_lock.dart';
 import 'package:trust_punch/src/store/attendance_store.dart';
 

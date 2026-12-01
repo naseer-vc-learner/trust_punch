@@ -233,6 +233,22 @@ Nothing is rostered in the past, overlapping shifts are refused (a night shift
 counts into the next morning), and "today" is the site's own date. Rostering
 needs the right over both the site and the person.
 
+## What a phone keeps (roster) and which phone is whose
+
+`GET /v1/sync/roster` gives the signed-in person one snapshot of what they may see:
+places with their zones, teams, people (never phone numbers), shifts, weekly offs,
+holidays, projects with jobs, and **their own** shifts, assignments and record.
+Each part follows the permission that governs it. The answer carries an `ETag`;
+send it back as `If-None-Match` and an unchanged roster is `304 Not Modified`.
+
+`POST /v1/devices/{id}/bind` (`{"userId": ...}`) and `/unbind` make a phone one
+person's own phone (one person per phone; the devices list shows `boundUserId`).
+
+To try the phone app against a throwaway company, `scripts/seed_e2e.py` makes a
+site, a shift, a project and one staff account `e2e.staff`. You give it the
+password in `TRUSTPUNCH_TEST_PASSWORD`; it never prints it. It refuses a database
+that already has accounts (use a fresh, empty file) or the normal one.
+
 ## The audit log
 
 Every sign-in, failure, sign-out, password change, two-factor change, account
@@ -270,7 +286,8 @@ migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 
                      0004 roles, 0005 two-factor + audit log,
                      0006 org structure, projects/jobs, device sites,
                      0007 employees, agencies, account phone + forced password change,
-                     0008 shift templates, assignments, weekly offs, holidays
+                     0008 shift templates, assignments, weekly offs, holidays,
+                     0009 a phone bound to one person
 ```
 
 Another module may import only a module's `service.py` or `deps.py`;

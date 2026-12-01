@@ -146,6 +146,16 @@ jobs:
           CODE=$(python -m app.cli pair-code | grep -o '[0-9]\{6\}' | head -1)
           echo "::add-mask::$CODE"
           echo "PAIR_CODE=$CODE" >> "$GITHUB_ENV"
+          # A small company and one staff account for the sign-in test. The
+          # password is made here, masked in the log, and handed to the seed
+          # script through the environment: nothing prints it. The script
+          # refuses any database that already has accounts.
+          PW="$(openssl rand -hex 24)"
+          echo "::add-mask::$PW"
+          TRUSTPUNCH_TEST_PASSWORD="$PW" python scripts/seed_e2e.py > "$RUNNER_TEMP/seed.env"
+          cat "$RUNNER_TEMP/seed.env" >> "$GITHUB_ENV"
+          echo "TRUSTPUNCH_TEST_PASSWORD=$PW" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/seed.env"
       - run: flutter pub get
       - name: End-to-end test
         env:

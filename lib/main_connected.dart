@@ -2,10 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show appFlavor;
 
 import 'main.dart' show TrustPunchApp;
-import 'src/connected/device_token.dart';
-import 'src/connected/punch_sync.dart';
-import 'src/connected/server_api.dart';
-import 'src/connected/server_panel.dart';
+import 'src/connected/app/connected_gate.dart';
+import 'src/connected/core/session/auth_session.dart';
+import 'src/connected/core/session/device_token.dart';
+import 'src/connected/core/session/session_store.dart';
+import 'src/connected/data/roster_database.dart';
+import 'src/connected/sync/punch_sync.dart';
+import 'src/connected/sync/roster_sync.dart';
+import 'src/connected/core/api/server_api.dart';
+import 'src/connected/features/server_panel.dart';
+import 'src/screens/role_root.dart';
 import 'src/services/face_recognizer.dart';
 import 'src/services/punch_guards.dart';
 import 'src/services/speech_service.dart';
@@ -42,13 +48,65 @@ Future<void> main() async {
   // another phone (gate phone vs. their own). The demo app never sets this.
   if (sync != null) PunchGuards.checkedInElsewhere = sync.checkedInElsewhere;
 
-  runApp(TrustPunchApp(
-    store: store,
-    lock: lock,
-    recognizer: FaceRecognizer(),
-    speech: SpeechService(),
-    pickerFooter: ServerPanel(sync: sync, store: store, lock: lock),
-  ));
+  final recognizer = FaceRecognizer();
+  final speech = SpeechService();
+  final footer = ServerPanel(sync: sync, store: store, lock: lock);
+
+  // With a server set, the person signs in and gets the home for their role;
+  // the punching screens of the demo stay one tap away. Without one, the app
+  // opens straight on those screens, as it always has.
+  Widget? home;
+  if (api != null) {
+    final rosterDatabase = await RosterDatabase.openDefault();
+    late final RosterSync rosterSync;
+    final session = AuthSession(
+      api: api,
+      store: SecureSessionStore(),
+      onSignedOut: () async => rosterSync.clear(),
+    );
+    rosterSync = RosterSync(
+      api: api,
+      session: session,
+      database: rosterDatabase,
+    );
+    home = ConnectedGate(
+      api: api,
+      session: session,
+      rosterSync: rosterSync,
+      openPunching: (context) => Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RoleRoot(
+            store: store,
+            lock: lock,
+            recognizer: recognizer,
+            speech: speech,
+            pickerFooter: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton.icon(
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.arrow_back),
+                  label: const Text('Back to my TrustPunch home'),
+                ),
+                footer,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  runApp(
+    TrustPunchApp(
+      store: store,
+      lock: lock,
+      recognizer: recognizer,
+      speech: speech,
+      pickerFooter: footer,
+      home: home,
+    ),
+  );
 }
 
 class _WrongFlavor extends StatelessWidget {
@@ -56,17 +114,17 @@ class _WrongFlavor extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: Padding(
-              padding: EdgeInsets.all(24),
-              child: Text(
-                'This is the connected app\'s entry point, built into the '
-                'demo app.\n\nRun it with --flavor connected.',
-                textAlign: TextAlign.center,
-              ),
-            ),
+    home: Scaffold(
+      body: Center(
+        child: Padding(
+          padding: EdgeInsets.all(24),
+          child: Text(
+            'This is the connected app\'s entry point, built into the '
+            'demo app.\n\nRun it with --flavor connected.',
+            textAlign: TextAlign.center,
           ),
         ),
-      );
+      ),
+    ),
+  );
 }
