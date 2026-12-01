@@ -183,9 +183,12 @@ old storage:      ${old.elapsedMilliseconds} ms to re-encode ${(oldBytes / 1e6).
 ''');
 
     // Flat: day 7 no slower than day 1 beyond noise, and far below the
-    // old per-punch rewrite.
+    // old per-punch rewrite. The comparison uses the 95th percentile: on a
+    // shared CI machine one slow moment (a pause, a busy disk) can lift the
+    // mean of thousands of punches several-fold while the typical punch is
+    // unchanged, which made this test fail at random.
     expect(_avg(lastDay), lessThan(5));
-    expect(_avg(lastDay), lessThan(_avg(firstDay) * 3 + 0.5));
+    expect(_p95(lastDay), lessThan(_p95(firstDay) * 3 + 0.5));
     expect(load.elapsedMilliseconds, lessThan(5000));
     expect(board.elapsedMilliseconds, lessThan(1000));
     expect(again.elapsedMicroseconds, lessThan(1000));
