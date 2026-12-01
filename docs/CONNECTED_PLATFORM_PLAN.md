@@ -457,9 +457,11 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | POST | `/v1/employees/{id}/deactivate` | Leaver: stops punching, disables the account, starts retention clock | `users.deactivate` | Built → D-7 |
 | CRUD | `/v1/agencies` | Contractor agencies, headcount cap | `users.create` | Built → D-7 |
 | CRUD | `/v1/agencies/{id}/documents` | Agency documents with expiry date (metadata; file in V1) | `users.update` | Built → D-7 |
-| POST | `/v1/employees/{id}/consents` · GET | Face / location consent records (text version, time, device) | `face.enroll` / O | D-10 |
-| POST | `/v1/employees/{id}/face-templates` | Upload encrypted embedding(s) (consent id required) | `face.enroll` | D-10 |
-| DELETE | `/v1/employees/{id}/face-templates` | Delete all templates | `face.delete` | D-10 |
+| GET | `/v1/privacy/notices` | The wording and version in force (face, location) | any signed-in user | Built → D-10 |
+| POST / GET | `/v1/employees/{id}/consents` | Record / list face and location agreements (text version, time, phone, self or assisted) | `face.enroll` (own record for Staff) | Built → D-10 |
+| POST | `/v1/employees/{id}/consents/{cid}/withdraw` | Withdraw; face withdrawal deletes the templates | `face.enroll` | Built → D-10 |
+| POST / GET | `/v1/employees/{id}/face-templates` | Upload sealed embeddings (agreement in force required) / see what is stored (counts only) | `face.enroll` | Built → D-10 |
+| DELETE | `/v1/employees/{id}/face-templates` | Delete all templates | `face.delete` | Built → D-10 |
 
 ### 6.3 Sync, attendance, kiosks
 
@@ -1649,35 +1651,101 @@ Start Day 10 only after it says MERGED.
 
 ### Day 10 — Consent and face templates; week 2 review
 
-**Build**
-- **Consent:**
-  - Records for face and location (text version, time, device).
-  - The app shows the notice and records consent before enrolment.
-- **Face templates:**
-  - Server: `core/security.py` encrypts embeddings with AES-256-GCM under a per-tenant data key.
-  - The data key is wrapped by a master key from `TRUSTPUNCH_MASTER_KEY_FILE`, outside the database and outside git.
-  - The app uploads embeddings after enrolment; the raw photo is never sent.
-  - Delete templates on request, on leaving, or when consent is withdrawn.
-- **Week 2 review:** authz matrix complete for Days 6–10; nightly scans clean.
+**Built** (written and verified; you run the commands below and try it on the phone):
+
+*Server* (`app/modules/privacy/`, migration 0010)
+- **Consent records** for `face` and `location`: the wording and its version belong to the **server** (`notices.py`; `GET /v1/privacy/notices`), the phone sends back the version it showed, and a stale one is refused (`409 notice_changed`) so nobody agrees to words they did not read. Each record holds who agreed, when, on which phone, and whether the person did it themselves or someone helped them (`assisted`). One agreement per kind is in force; agreeing again replaces the old one (the old row is kept, marked replaced). Withdrawing is `POST …/consents/{id}/withdraw`.
+- **Face templates** (`POST/GET/DELETE /v1/employees/{id}/face-templates`): the phone uploads the numbers (1–12 templates of 192 numbers each) after enrolling; **the photo never leaves the phone**. A template is accepted only with a face agreement in force (`409 consent_required`), replaces the person's earlier set, and is stored **sealed with AES-256-GCM**. The sealed text is bound to company, person and row, so it cannot be moved to another row or company. The numbers are never returned, never logged, and never put in the audit log (it records only the count).
+- **Deleting:** withdrawing the face agreement deletes the templates **in the same transaction**; so does deactivating a leaver (`employees.deactivate` calls `privacy.end_all`, which also ends the location agreement); `DELETE …/face-templates` removes them on request (people with `face.delete`).
+- **Who may do what:** `face.enroll` for upload, agreeing and reading status (Staff only for their own record, others within their scope); `face.delete` for the erase button. A staff member erases their own data by withdrawing (they do not hold `face.delete`). Out of scope is `404`, no permission is `403`.
+- **Week-2 review: cross-company sweep** (`tests/test_cross_tenant.py`, OWASP API1): a second company with one of everything; every route that takes an id answers `404` for the other company's ids, the second company's tables are byte-for-byte unchanged afterwards, ids planted in request bodies are refused, and lists never show the other company. A completeness test walks every route (`route_access`) so a **new route without a case fails the test**.
+- **Week-2 review: scans.** The nightly scans were failing for two reasons, both fixed here (below).
+
+*Phone* (connected app only; the demo is unchanged)
+- **Profile → Privacy:** for people who may enrol and have a record. Two cards, face and location. "Read and agree" opens the full wording; only "I agree" records anything ("Not now" sends nothing). If the wording changed while it was open, the person is told and reads it again; an agreement to older wording asks to read the new notice. "Enrol my face" appears only after agreeing and only where there is a camera: it opens the **existing** enrolment screen and uploads only the numbers. "Withdraw and delete" asks first and says what it deletes. No face number is ever shown on screen.
+
+*Week-2 review fixes*
+- **Fuzzing (Schemathesis) was failing** because the API description did not list refusals. Every operation now documents `400 401 403 404 409 422 429` (and `413` for bodies) as `application/problem+json` with a `Problem` schema that matches what the server sends. Running the real fuzzer locally afterwards found three more real faults, now fixed: a `405` listed only some of a path's methods in `Allow`; `true`/`false` was accepted where a number is expected, and a number where a date is expected (Python's lenient reading). Request models now refuse both. Three seeds × 60 examples are clean.
+- **Secret scan (gitleaks, full history) was failing** on two placeholder Google API keys in the old Firebase files from before this repo had a history. They are not real; `.gitleaksignore` lists those two exact findings and nothing else. (Local gitleaks was already clean; the CI result is confirmed by running the Security workflow by hand after merging.)
+
+*Tests:* backend **1655** (+1 expected failure that documents a known gap, below); Flutter **292** (3 skipped) plus 3 real-server tests. I also broke the code on purpose in **22 ways** (server: any wording accepted, an upload without an agreement, withdrawing keeping the face data, a leaver keeping it, an upload adding instead of replacing, sealed text not bound to its row, one key for all companies, wrong-sized or huge or all-zero templates, a replaced agreement still counting, inactive people agreeing, the phone not checked, an agreement recorded for someone else; phone: enrolling without agreeing, a made-up wording version, a changed wording not fetched, withdrawing not refreshing, an old message covering the button, withdrawing without asking, everyone seeing the section). 20 were caught at once; **two were missed** (one key for every company, huge numbers) and now have their own tests, which then catch them.
+
+**Differences from the plan**
+- **The company key is derived, not stored.** The plan said a per-company data key wrapped by the master key. I used the Day-5 `crypto.py`: one key per purpose and company derived from the master key file (HKDF). The effect is the same (a different key for every company, nothing key-like in the database) and there is no wrapped key to lose or rotate separately. `key_id` is recorded on every template so a new master key can be introduced later.
+- `core/security.py` was not needed; `core/crypto.py` already exists.
+- `GET …/face-templates` returns **metadata only** (count, angle, source, model); there is deliberately **no download of the numbers**. `read_template()` exists for the matching that comes later.
+
+**Honest limits**
+- **The notice wording is a draft.** It must be reviewed by a lawyer for the country you operate in before real people's faces are enrolled.
+- **Not tried on the iPhone by me.** Tested with widget tests, a loopback server and a real server; the first real run is yours (commands below).
+- **The phone's local enrolment is unchanged** (the workers on the phone still enrol and match locally until Day 11 feeds punching from the roster). Enrolling from Profile uploads the numbers; it does not yet replace the local copy. Nothing on the server matches faces yet.
+- **Legacy punch routes are not company-aware** (`/punches/batch`, `/workers/{id}/open-session`). Harmless with one company; with two, a phone of one could ask about the other's worker ids. A strict `xfail` test records it and turns into a failure the day it is fixed (Day 11 removes those routes).
+- **Nightly API fuzzing runs with a phone token,** so most operations answer `401` and are only checked for that. Fuzzing as a signed-in admin (it needs a seeded account with two-factor set up) is planned for Day 23.
+- Face data for staff who leave is deleted at once, but **backups of the database** keep it until they expire; the retention policy comes with the payroll/retention work.
+- The new screens are English only.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-10-consent-templates
-openssl rand -out backend/data/master.key 32 && chmod 600 backend/data/master.key   # data/ is git-ignored
-cd backend && .venv/bin/alembic revision --autogenerate -m "0010 consent and face templates" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
-flutter test
+cd ~/Developer/work/trust_punch
+git branch --show-current                                      # expect: day-10-consent-templates
+bash tool/check_demo_isolation.sh && dart analyze lib test && flutter test    # expect: 292 passed, 3 skipped
+cd backend
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1655 passed, 1 xfailed
+cp data/trustpunch.db data/trustpunch.db.bak-day10 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0010 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
 ```
 
-**Conclusion:** biometric data is collected only with recorded consent, stored encrypted as embeddings, and can be deleted.
+**Try it on the phone** (same throwaway company as Day 9):
 
 ```bash
-git add backend/app/core/security.py backend/app/modules/privacy backend/app/modules/employees \
-        backend/migrations/versions backend/tests lib/src/connected test/ docs/openapi.json
-git commit -m "feat(privacy): consent records, encrypted face templates, upload after enrolment"
-git push -u origin day-10-consent-templates && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+cd ~/Developer/work/trust_punch/backend
+export TRUSTPUNCH_DB=/tmp/tp-phone.db
+rm -f /tmp/tp-phone.db*
+export TRUSTPUNCH_TEST_PASSWORD='choose-a-password-12+-chars'
+.venv/bin/python scripts/seed_e2e.py
+scripts/run-dev.sh                           # leave running (second terminal)
+# first terminal:
+cd ~/Developer/work/trust_punch
+pkill -f "dartvm.*run -d"; pkill -f "devicectl device process launch"
+flutter run -d 00008101-00042D461105001E --flavor connected -t lib/main_connected.dart \
+  --dart-define=API_BASE_URL=https://$(ipconfig getifaddr en0):8443 \
+  --dart-define=API_DEV_CA=$(base64 -i backend/certs/dev-ca.pem)
 ```
+
+Sign in as `e2e.staff`, open **Profile → Privacy**. "Read and agree" shows the notice; agree, then "Enrol my face" (the usual capture screen), and the card says how many templates are stored. "Withdraw and delete" asks first, then the card goes back to "Not set up". Nothing is stored on the server until you tap "I agree".
+
+**Conclusion:**
+- Face data is collected only after a recorded agreement to the exact wording, stored sealed, never shown or logged, and deleted on withdrawal, on leaving, or on request.
+- The cross-company sweep and a completeness test make "another company's data" a failing test for every current and future route.
+- The nightly scans' two failures are fixed at the cause.
+
+```bash
+git add .gitleaksignore backend/app backend/migrations backend/tests backend/scripts backend/README.md \
+        lib test docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ .github/workflows/ci.yml CLAUDE.md
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(privacy): consent records, sealed face templates, upload after enrolment, delete on withdrawal or leaving; cross-company sweep; documented refusals and stricter inputs" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-10-consent-templates
+gh pr create --fill --base main
+gh pr checks --watch
+```
+
+**Then, only when every required check shows pass:**
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+gh workflow run Security --ref main     # confirms the nightly secret scan and fuzzing now pass
+```
+
+Start Day 11 only after it says MERGED.
 
 ---
 

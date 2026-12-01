@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
+from starlette.routing import compile_path
 
 ACCESS_ATTR = "__trustpunch_access__"
 
@@ -108,3 +109,16 @@ def verify_routes(app: FastAPI) -> None:
             "These routes do not declare who may call them (see app/core/access.py): "
             + "; ".join(missing)
         )
+
+
+def methods_at(app: FastAPI, path: str) -> list[str]:
+    """Every method any route answers at [path], for the `Allow` header of a 405.
+    (Starlette lists only the first matching route's methods, so a path that has
+    GET in one function and POST in another would be described wrongly.)"""
+    found: set[str] = set()
+    for route in route_access(app):
+        if compile_path(route.path)[0].match(path):
+            found.update(route.methods)
+    if "GET" in found:
+        found.add("HEAD")
+    return sorted(found)

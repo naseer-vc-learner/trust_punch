@@ -9,8 +9,9 @@ Rules:
 - Contractors count against their agency's `headcount_cap` while active. Adding
   one, reactivating one, or moving one to another agency over the cap is refused
   (409 `headcount_cap_reached`).
-- Deactivating (a leaver) keeps the record, sets `left_on`, and disables the
-  linked sign-in account, so the person can no longer sign in. Reactivating does
+- Deactivating (a leaver) keeps the record, sets `left_on`, disables the
+  linked sign-in account (so the person can no longer sign in), and deletes
+  their face templates and ends their privacy agreements. Reactivating does
   not turn the account back on: that is a separate, deliberate step.
 - You can't deactivate yourself, nor the last Admin L1's account.
 - An assignment puts an active person on an active project in a role, optionally
@@ -31,6 +32,7 @@ from app.modules.agencies import service as agencies
 from app.modules.audit import service as audit
 from app.modules.jobs import service as jobs
 from app.modules.org import service as org
+from app.modules.privacy import service as privacy
 from app.modules.roles import service as roles
 from app.modules.users import service as users
 from app.rbac.policy import Reach, Resource
@@ -413,6 +415,8 @@ def deactivate(
     if row["joined_on"] is not None and day < row["joined_on"]:
         raise Invalid("The leaving day can't be before the joining day")
     svc.apply(conn, employees, employee_id, {"status": "inactive", "left_on": day}, None)
+    # Someone who leaves no longer has a face on file, and their agreements end.
+    privacy.end_all(conn, tenant_id, by, row)
     if account_id is not None:
         users.set_disabled(
             conn,
