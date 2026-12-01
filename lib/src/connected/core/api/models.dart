@@ -153,3 +153,73 @@ class RosterResponse {
   final String? etag;
   final Map<String, dynamic>? body;
 }
+
+/// The wording a person agrees to (`GET /v1/privacy/notices`). The server owns
+/// the text and its version: the app shows exactly this and sends the version
+/// back.
+class PrivacyNotice {
+  const PrivacyNotice({
+    required this.kind,
+    required this.version,
+    required this.title,
+    required this.text,
+  });
+
+  factory PrivacyNotice.fromJson(Map<String, dynamic> j) => PrivacyNotice(
+    kind: '${j['kind']}',
+    version: '${j['version']}',
+    title: '${j['title']}',
+    text: '${j['text']}',
+  );
+
+  final String kind; // face | location
+  final String version;
+  final String title;
+  final String text;
+}
+
+/// One agreement a person has given.
+class Consent {
+  const Consent({
+    required this.id,
+    required this.kind,
+    required this.textVersion,
+    required this.givenAt,
+    required this.active,
+    required this.current,
+  });
+
+  factory Consent.fromJson(Map<String, dynamic> j) => Consent(
+    id: '${j['id']}',
+    kind: '${j['kind']}',
+    textVersion: '${j['textVersion']}',
+    givenAt: _time(j['givenAt']),
+    active: j['active'] == true,
+    current: j['current'] == true,
+  );
+
+  final String id;
+  final String kind;
+  final String textVersion;
+  final DateTime givenAt;
+
+  /// In force: not withdrawn and not replaced by a newer agreement.
+  final bool active;
+
+  /// Given for the wording that is in force now.
+  final bool current;
+}
+
+/// Whether, and how much of, a person's face is on the server. Never the
+/// numbers themselves: the server doesn't send them.
+class FaceStatus {
+  const FaceStatus({required this.enrolled, required this.count});
+
+  factory FaceStatus.fromJson(Map<String, dynamic> j) => FaceStatus(
+    enrolled: j['enrolled'] == true,
+    count: (j['count'] as num?)?.toInt() ?? 0,
+  );
+
+  final bool enrolled;
+  final int count;
+}

@@ -69,7 +69,8 @@ lib/
                                  (connected.db, separate from attendance.db)
       rbac/permissions.dart      role -> which home (the server decides access)
       features/                  auth, staff_home, overview (supervisor / manager
-                                 / admin placeholders), profile, server_panel
+                                 / admin placeholders), profile, privacy (agree to
+                                 the notice, enrol, withdraw), server_panel
     i18n/phrases.dart            spoken lines + language list
     i18n/ui_text.dart            on-screen text (enum T), isRtl()
     services/

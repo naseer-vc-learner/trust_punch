@@ -3,7 +3,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool
 
 from app.core.schemas import Strict
 
@@ -26,9 +26,9 @@ class PunchIn(Strict):
     lat: float = Field(ge=-90, le=90)
     lng: float = Field(ge=-180, le=180)
     distance: float = Field(ge=0, le=20_000_000)
-    auto: bool = False
-    corrected: bool = False
-    clockSuspect: bool = False
+    auto: StrictBool = False
+    corrected: StrictBool = False
+    clockSuspect: StrictBool = False
     replaces: UUID | None = None
     # How the worker made it; absent for automatic and corrected punches.
     via: Literal["ownPhone", "gate"] | None = None

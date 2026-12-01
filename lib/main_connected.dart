@@ -11,6 +11,7 @@ import 'src/connected/sync/punch_sync.dart';
 import 'src/connected/sync/roster_sync.dart';
 import 'src/connected/core/api/server_api.dart';
 import 'src/connected/features/server_panel.dart';
+import 'src/screens/enroll_screen.dart';
 import 'src/screens/role_root.dart';
 import 'src/services/face_recognizer.dart';
 import 'src/services/punch_guards.dart';
@@ -73,6 +74,17 @@ Future<void> main() async {
       api: api,
       session: session,
       rosterSync: rosterSync,
+      // The phone's own face-capture screen; the numbers it returns go to the
+      // server (after the person has agreed), the photos never do.
+      enrollFace: (context) => Navigator.of(context).push<List<List<double>>>(
+        MaterialPageRoute(
+          builder: (_) => EnrollScreen(
+            recognizer: recognizer,
+            speech: speech,
+            lang: store.languageCode,
+          ),
+        ),
+      ),
       openPunching: (context) => Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => RoleRoot(

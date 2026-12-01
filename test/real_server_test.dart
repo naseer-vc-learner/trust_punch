@@ -242,4 +242,156 @@ void main() {
         ? 'Set TRUSTPUNCH_TEST_SERVER and the seed script\'s user and password to run'
         : false,
   );
+
+  test(
+    'privacy: nothing without agreeing, sealed upload, withdrawing deletes',
+    () async {
+      final api = ServerApi(baseUrl: Uri.parse(_server!));
+      final session = AuthSession(api: api, store: MemorySessionStore());
+      await session.signIn(_user!, _password!);
+      final employee = session.me!.employeeId!;
+      Future<T> call<T>(Future<T> Function(String) f) => session.authorized(f);
+      List<List<double>> faces(int n) => [
+        for (var k = 0; k < n; k++)
+          [for (var i = 0; i < 192; i++) ((i * 7 + k) % 13 - 6) / 10],
+      ];
+
+      // The wording comes from the server, with a version.
+      final notices = await call(api.privacyNotices);
+      expect(notices.map((n) => n.kind), containsAll(['face', 'location']));
+      final face = notices.singleWhere((n) => n.kind == 'face');
+      expect(face.text, contains('withdraw'));
+
+      // A fresh person has agreed to nothing and has no face on file.
+      expect(await call((t) => api.consents(t, employee)), isEmpty);
+      expect(
+        (await call((t) => api.faceStatus(t, employee))).enrolled,
+        isFalse,
+      );
+
+      // Old wording is refused, and says so.
+      await expectLater(
+        call(
+          (t) => api.giveConsent(
+            t,
+            employee,
+            kind: 'face',
+            textVersion: '1999-01-01',
+          ),
+        ),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.code,
+            'code',
+            'notice_changed',
+          ),
+        ),
+      );
+
+      // Nothing can be uploaded without an agreement in force.
+      await expectLater(
+        call(
+          (t) => api.uploadFaceTemplates(
+            t,
+            employee,
+            consentId: 'nope',
+            embeddings: faces(3),
+          ),
+        ),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.code,
+            'code',
+            'consent_required',
+          ),
+        ),
+      );
+
+      // Agree, then upload; the server keeps them sealed and tells us a count.
+      final agreed = await call(
+        (t) => api.giveConsent(
+          t,
+          employee,
+          kind: 'face',
+          textVersion: face.version,
+        ),
+      );
+      expect(agreed.active && agreed.current, isTrue);
+      final status = await call(
+        (t) => api.uploadFaceTemplates(
+          t,
+          employee,
+          consentId: agreed.id,
+          embeddings: faces(6),
+        ),
+      );
+      expect((status.enrolled, status.count), (true, 6));
+      expect((await call((t) => api.faceStatus(t, employee))).count, 6);
+
+      // Bad numbers are refused and the stored ones are untouched.
+      await expectLater(
+        call(
+          (t) => api.uploadFaceTemplates(
+            t,
+            employee,
+            consentId: agreed.id,
+            embeddings: [List.filled(10, 0.1)],
+          ),
+        ),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.problem,
+            'problem',
+            ServerProblem.invalid,
+          ),
+        ),
+      );
+      expect((await call((t) => api.faceStatus(t, employee))).count, 6);
+
+      // Withdrawing deletes the face data at the same moment.
+      final out = await call(
+        (t) => api.withdrawConsent(t, employee, agreed.id),
+      );
+      expect(out.templatesDeleted, 6);
+      expect(out.consent.active, isFalse);
+      expect(
+        (await call((t) => api.faceStatus(t, employee))).enrolled,
+        isFalse,
+      );
+      await expectLater(
+        call(
+          (t) => api.uploadFaceTemplates(
+            t,
+            employee,
+            consentId: agreed.id,
+            embeddings: faces(1),
+          ),
+        ),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.code,
+            'code',
+            'consent_required',
+          ),
+        ),
+      );
+
+      // Location is a separate agreement, and withdrawing it deletes nothing.
+      final location = notices.singleWhere((n) => n.kind == 'location');
+      final loc = await call(
+        (t) => api.giveConsent(
+          t,
+          employee,
+          kind: 'location',
+          textVersion: location.version,
+        ),
+      );
+      final gone = await call((t) => api.withdrawConsent(t, employee, loc.id));
+      expect(gone.templatesDeleted, 0);
+      await session.signOut();
+    },
+    skip: _server == null || _user == null || _password == null
+        ? 'Set TRUSTPUNCH_TEST_SERVER and the seed script\'s user and password to run'
+        : false,
+  );
 }

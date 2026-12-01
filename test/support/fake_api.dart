@@ -13,6 +13,7 @@ class FakeAccount {
     this.mfaSetupRequired = false,
     this.employeeId,
     this.phone,
+    this.permissions = const ['sites.read', 'face.enroll'],
   });
 
   final String username;
@@ -26,13 +27,14 @@ class FakeAccount {
   bool mfaSetupRequired;
   String? employeeId;
   String? phone;
+  List<String> permissions;
 
   Me toMe() => Me(
     id: 'user-$username',
     username: username,
     displayName: displayName,
     roles: [for (final r in roles) RoleHeld(r, 'tenant', 't')],
-    permissions: const ['sites.read'],
+    permissions: permissions,
     mfaSetupRequired: mfaSetupRequired,
     passwordChangeRequired: mustChange,
     phone: phone,
@@ -63,6 +65,13 @@ class FakeApi extends ServerApi {
 
   Map<String, dynamic> rosterBody = {};
   String rosterEtag = '"v1"';
+
+  // ---- privacy
+  String noticeVersion = '2026-12-01';
+  final _agreements = <String, List<_Agreement>>{}; // employee -> agreements
+  final _templates = <String, int>{}; // employee -> how many are stored
+  final uploads = <List<int>>[]; // the length of each template sent, per call
+  int templatesDeleted = 0;
 
   int _n = 0;
   final _access = <String, String>{}; // token -> username
@@ -246,6 +255,153 @@ class FakeApi extends ServerApi {
     _guard();
     return ServerMeta(version: '0.9.0', minAppVersion: minAppVersion);
   }
+
+  FakeAccount _owner(String token, String employeeId) {
+    final a = _who(token);
+    if (a.employeeId != employeeId) {
+      throw const ServerException(
+        ServerProblem.other,
+        'Not found',
+        code: 'not_found',
+      );
+    }
+    return a;
+  }
+
+  Consent _asConsent(_Agreement a) => Consent(
+    id: a.id,
+    kind: a.kind,
+    textVersion: a.version,
+    givenAt: a.givenAt,
+    active: !a.withdrawn && !a.replaced,
+    current: a.version == noticeVersion,
+  );
+
+  _Agreement? _inForce(String employeeId, String kind) {
+    for (final a in _agreements[employeeId] ?? const <_Agreement>[]) {
+      if (a.kind == kind && !a.withdrawn && !a.replaced) return a;
+    }
+    return null;
+  }
+
+  @override
+  Future<List<PrivacyNotice>> privacyNotices(String accessToken) async {
+    _guard();
+    _who(accessToken);
+    return [
+      for (final kind in const ['face', 'location'])
+        PrivacyNotice(
+          kind: kind,
+          version: noticeVersion,
+          title: kind == 'face'
+              ? 'Face recognition at work'
+              : 'Location when you punch',
+          text: 'The $kind notice, wording $noticeVersion.',
+        ),
+    ];
+  }
+
+  @override
+  Future<List<Consent>> consents(String accessToken, String employeeId) async {
+    _guard();
+    _owner(accessToken, employeeId);
+    return [for (final a in _agreements[employeeId] ?? []) _asConsent(a)];
+  }
+
+  @override
+  Future<Consent> giveConsent(
+    String accessToken,
+    String employeeId, {
+    required String kind,
+    required String textVersion,
+  }) async {
+    _guard();
+    _owner(accessToken, employeeId);
+    if (textVersion != noticeVersion) {
+      throw const ServerException(
+        ServerProblem.other,
+        'The wording has changed',
+        code: 'notice_changed',
+      );
+    }
+    final existing = _inForce(employeeId, kind);
+    if (existing != null && existing.version == textVersion) {
+      return _asConsent(existing);
+    }
+    final made = _Agreement('c-${++_n}', kind, textVersion, now);
+    if (existing != null) existing.replaced = true;
+    (_agreements[employeeId] ??= []).add(made);
+    return _asConsent(made);
+  }
+
+  @override
+  Future<({Consent consent, int templatesDeleted})> withdrawConsent(
+    String accessToken,
+    String employeeId,
+    String consentId,
+  ) async {
+    _guard();
+    _owner(accessToken, employeeId);
+    final a = (_agreements[employeeId] ?? []).firstWhere(
+      (x) => x.id == consentId,
+      orElse: () => throw const ServerException(
+        ServerProblem.other,
+        'Not found',
+        code: 'not_found',
+      ),
+    );
+    var deleted = 0;
+    if (!a.withdrawn) {
+      a.withdrawn = true;
+      if (a.kind == 'face') {
+        deleted = _templates.remove(employeeId) ?? 0;
+        templatesDeleted += deleted;
+      }
+    }
+    return (consent: _asConsent(a), templatesDeleted: deleted);
+  }
+
+  @override
+  Future<FaceStatus> faceStatus(String accessToken, String employeeId) async {
+    _guard();
+    _owner(accessToken, employeeId);
+    final n = _templates[employeeId] ?? 0;
+    return FaceStatus(enrolled: n > 0, count: n);
+  }
+
+  @override
+  Future<FaceStatus> uploadFaceTemplates(
+    String accessToken,
+    String employeeId, {
+    required String consentId,
+    required List<List<double>> embeddings,
+    String model = 'mobilefacenet-192',
+  }) async {
+    _guard();
+    _owner(accessToken, employeeId);
+    final inForce = _inForce(employeeId, 'face');
+    if (inForce == null || inForce.id != consentId) {
+      throw const ServerException(
+        ServerProblem.other,
+        'Record the face agreement first',
+        code: 'consent_required',
+      );
+    }
+    uploads.add([for (final e in embeddings) e.length]);
+    _templates[employeeId] = embeddings.length;
+    return FaceStatus(enrolled: true, count: embeddings.length);
+  }
+}
+
+class _Agreement {
+  _Agreement(this.id, this.kind, this.version, this.givenAt);
+
+  final String id;
+  final String kind;
+  final String version;
+  final DateTime givenAt;
+  bool withdrawn = false;
+  bool replaced = false;
 }
 
 /// A roster snapshot like the server's, for a staff member (Asha) with one

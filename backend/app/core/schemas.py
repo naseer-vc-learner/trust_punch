@@ -1,26 +1,57 @@
 """Base models and field types shared by every module's request and response bodies."""
 
 import re
-from datetime import date
-from typing import Annotated, Any, Generic, TypeVar
+from datetime import date, datetime
+from typing import Annotated, Any, Generic, TypeVar, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    NaiveDatetime,
     StringConstraints,
+    model_validator,
 )
 
 T = TypeVar("T")
 
 
+def _mentions(annotation: Any, *kinds: type) -> bool:
+    return annotation in kinds or any(_mentions(a, *kinds) for a in get_args(annotation))
+
+
 class Strict(BaseModel):
-    """Unknown fields are refused, and so are NaN/Infinity in numbers."""
+    """Unknown fields are refused, and so are NaN/Infinity in numbers. Python would
+    let JSON `true` pass as the number 1 and a number pass as a moment in time
+    (a Unix timestamp); the API accepts neither."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_stray_types(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        for name, field in cls.model_fields.items():
+            key = field.alias or name
+            value = data.get(key)
+            note = None
+            if isinstance(value, bool) and not _mentions(field.annotation, bool):
+                note = "true/false is not valid here"
+            elif (
+                isinstance(value, int | float)
+                and not isinstance(value, bool)
+                and _mentions(field.annotation, datetime, date, AwareDatetime, NaiveDatetime)
+                and not _mentions(field.annotation, int, float)
+            ):
+                note = "a date or time is written as text, not a number"
+            if note:
+                raise ValueError(f"{key}: {note}")
+        return data
 
 
 class Page(BaseModel, Generic[T]):

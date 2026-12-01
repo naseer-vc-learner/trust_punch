@@ -14,12 +14,15 @@ bare 500 with the request id, never a stack trace.
 import logging
 from collections.abc import Mapping
 from http import HTTPStatus
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .access import methods_at
 from .domain import DomainError
 
 PROBLEM_JSON = "application/problem+json"
@@ -83,7 +86,12 @@ def _http_error(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, StarletteHTTPException):
         return _unexpected(request, exc)
     detail = exc.detail if isinstance(exc.detail, str) else HTTPStatus(exc.status_code).phrase
-    return problem(exc.status_code, detail, request, headers=exc.headers)
+    headers = exc.headers
+    if exc.status_code == 405:
+        allowed = methods_at(request.app, request.url.path)
+        if allowed:
+            headers = {**(headers or {}), "Allow": ", ".join(allowed)}
+    return problem(exc.status_code, detail, request, headers=headers)
 
 
 def _validation_error(request: Request, exc: Exception) -> JSONResponse:
@@ -111,3 +119,75 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(Exception, _unexpected)
+
+
+# What any operation may answer besides its own success, all as problem details.
+# Declared once here so the API description says what the server really does
+# (and so API fuzzers stop reporting every refusal as "undocumented").
+_REFUSALS = {
+    "400": "The request could not be understood",
+    "401": "Not signed in, or the sign-in or device token is no longer valid",
+    "403": "Signed in, but not allowed to do this",
+    "404": "Not found, or not in this person's company or scope",
+    "409": "Cannot be done in the current state",
+    "422": "The request is not valid",
+    "429": "Too many attempts; wait and try again",
+}
+_BODY_METHODS = {"post", "put", "patch"}
+
+PROBLEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "title": "Problem",
+    "description": "RFC 9457 problem details. `detail` is always readable text.",
+    "required": ["type", "title", "status", "detail"],
+    "properties": {
+        "type": {"type": "string"},
+        "title": {"type": "string"},
+        "status": {"type": "integer"},
+        "detail": {"type": "string"},
+        "requestId": {"type": "string"},
+        "code": {"type": "string", "description": "Stable machine-readable reason, if any"},
+        "errors": {
+            "type": "array",
+            "description": "Validation only: where and what, never the rejected value",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "loc": {"type": "array", "items": {}},
+                    "msg": {"type": "string"},
+                    "type": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+
+def document(app: FastAPI) -> None:
+    """Makes the API description list the refusals every operation can give."""
+
+    def build() -> dict[str, Any]:
+        if app.openapi_schema:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title, version=app.version, routes=app.routes, description=app.description
+        )
+        schema.setdefault("components", {}).setdefault("schemas", {})["Problem"] = PROBLEM_SCHEMA
+        schema["components"]["schemas"].pop("HTTPValidationError", None)
+        schema["components"]["schemas"].pop("ValidationError", None)
+        body = {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}
+        for operations in schema["paths"].values():
+            for method, operation in operations.items():
+                responses = operation.setdefault("responses", {})
+                wanted = dict(_REFUSALS)
+                if method in _BODY_METHODS:
+                    wanted["413"] = "The request is too large"
+                for code, description in wanted.items():
+                    if code == "422":  # FastAPI's own entry describes a shape we don't send
+                        responses.pop("422", None)
+                    if code not in responses:
+                        responses[code] = {"description": description, "content": body}
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = build  # type: ignore[method-assign]

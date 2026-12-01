@@ -9,6 +9,7 @@ import '../features/auth/change_password_screen.dart';
 import '../features/auth/notices.dart';
 import '../features/auth/sign_in_screen.dart';
 import '../features/overview/overview_home.dart';
+import '../features/privacy/privacy_section.dart';
 import '../features/staff_home/staff_home.dart';
 import '../rbac/permissions.dart';
 import '../sync/roster_sync.dart';
@@ -31,6 +32,7 @@ class ConnectedGate extends StatefulWidget {
     required this.session,
     required this.rosterSync,
     required this.openPunching,
+    this.enrollFace,
     this.currentVersion = appVersion,
     this.checkVersion = true,
     this.clock,
@@ -42,6 +44,9 @@ class ConnectedGate extends StatefulWidget {
 
   /// Opens the existing punching screens (the demo's role picker and homes).
   final void Function(BuildContext context) openPunching;
+
+  /// Opens the phone's face-capture screen; null where there is no camera.
+  final EnrollFace? enrollFace;
   final String currentVersion;
 
   /// Ask the server for its oldest accepted version (tests turn this off).
@@ -146,19 +151,26 @@ class _ConnectedGateState extends State<ConnectedGate> {
             session: session,
             rosterSync: sync,
             openPunching: _open,
+            enrollFace: widget.enrollFace,
             clock: widget.clock,
           ),
           HomeKind.supervisor => SupervisorHome(
+            api: widget.api,
+            enrollFace: widget.enrollFace,
             session: session,
             rosterSync: sync,
             openPunching: _open,
           ),
           HomeKind.manager => ManagerHome(
+            api: widget.api,
+            enrollFace: widget.enrollFace,
             session: session,
             rosterSync: sync,
             openPunching: _open,
           ),
           HomeKind.admin => AdminHome(
+            api: widget.api,
+            enrollFace: widget.enrollFace,
             session: session,
             rosterSync: sync,
             openPunching: _open,
