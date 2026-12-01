@@ -103,3 +103,7 @@ Phone = Annotated[
 ]
 # A calendar day, YYYY-MM-DD, that really exists.
 Day = Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}$"), AfterValidator(_day)]
+# A time of day, 24-hour HH:MM.
+TimeOfDay = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+# Days of the week as ISO numbers (1 = Monday ... 7 = Sunday), each at most once.
+Weekdays = Annotated[list[Annotated[int, Field(ge=1, le=7)]], Field(min_length=1, max_length=7)]

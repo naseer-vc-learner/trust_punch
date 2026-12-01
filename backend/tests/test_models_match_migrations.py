@@ -14,6 +14,7 @@ import app.modules.jobs.models
 import app.modules.mfa.models
 import app.modules.org.models
 import app.modules.roles.models
+import app.modules.shifts.models
 import app.modules.tenancy.models
 import app.modules.users.models  # noqa: F401 - registers the tables
 from app.core.db import engine, metadata
