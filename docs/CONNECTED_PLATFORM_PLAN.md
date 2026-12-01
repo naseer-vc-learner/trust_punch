@@ -436,7 +436,7 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | POST | `/v1/pair-codes` | Make a one-time pairing code (replaces the CLI) | `kiosks.manage` | Built → D-6 |
 | GET | `/v1/devices` | Devices in scope | `devices.block` | Built → D-6 |
 | POST | `/v1/devices/{id}/block` · `/unblock` | Stop a lost phone | `devices.block` | Built → D-6 |
-| POST | `/v1/devices/{id}/bind` | Bind a phone to one user (1:1) | `users.update` | D-9 |
+| POST | `/v1/devices/{id}/bind` | Bind a phone to one user (1:1) · `/unbind` | `users.update` (+ the phone's `devices.block` reach) | Built → D-9 |
 | POST | `/v1/auth/otp/request` · `/verify` | SMS / email OTP login | public | V1 |
 | GET | `/v1/auth/sso/{provider}/start` · `/callback` | OIDC / SAML | public | V1 |
 
@@ -465,7 +465,7 @@ A person can hold several role assignments, each with its own scope. Example: a 
 
 | Method | Path | Purpose | Permission | Phase |
 |---|---|---|---|---|
-| GET | `/v1/sync/roster` | Sites, geofences, shifts, projects, jobs, people this device may see (ETag, `since`) | session or kiosk | D-9 |
+| GET | `/v1/sync/roster` | Sites, zones, shifts, projects, jobs, people this person may see, and their own shifts (ETag; a kiosk's version comes with Day 16) | `sites.read` (each part by its own permission) | Built → D-9 |
 | GET | `/v1/sync/config` | Published policy version, holidays, app settings | session or kiosk | D-12 |
 | POST | `/punches/batch` → `/v1/punches:batch` | Upload up to 500 punches; idempotent by id; returns per-punch flags | `punch.create` / kiosk | Built → D-11 |
 | GET | `/workers/{id}/open-session` → `/v1/employees/{id}/open-session` | Is this person on the clock somewhere | `attendance.read` / kiosk | Built → D-11 |
@@ -1553,46 +1553,98 @@ Start Day 9 only after it says MERGED.
 
 ### Day 9 — Connected app: sign-in, session, roster sync, role-adaptive home
 
-**Build (Flutter, connected code only)**
-- `git mv` today's four connected files into the [4.4](#44-connected-app-layout-target) layout.
-- **Sign-in:**
-  - Sign-in screen; session tokens stored in Keychain/Keystore next to the device token.
-  - Automatic refresh; sign-out wipes the session.
-  - Biometric/PIN unlock of an existing session.
-  - Forced update from `/v1/meta/version`.
-- **Roster sync:** `GET /v1/sync/roster` with ETag into the connected app's own database. The connected app reads its roster from there, not from local setup screens.
-- **Role-adaptive home:**
-  - Staff → staff home (prototype layout).
-  - Supervisor / Manager / Admin → their homes (placeholders filled on later days).
-- Server: `POST /v1/devices/{id}/bind`.
+**Built** (written and verified; you run the commands below and try it on the phone):
 
-**Tests:** widget tests per role home; sync test with a fake server; `real_server_test` extended to cover sign-in.
+*Server*
+- **`GET /v1/sync/roster`** (`app/modules/sync/`): one snapshot of what the signed-in person may see: places with their zones, teams, people (name, code, type, place; **never phone numbers**), shifts, weekly offs, holidays, projects with jobs and QR values, plus **their own** shifts (7 days back, 6 weeks ahead), assignments and employee record. Each part follows the permission that governs it, so a phone never holds more than the API would show that person. A person who can't list things still gets their own site and zone, team, shift times, calendars and project.
+  - **ETag** is a fingerprint of the content, not of the moment it was made; `If-None-Match` gets `304 Not Modified` with no body (weak marks and lists understood). Each person has their own tag.
+- **`POST /v1/devices/{id}/bind`** and `/unbind` (migration 0009: `devices.bound_user_id`): make a phone one person's own phone. One person per phone at a time; needs the right over the phone and over the person; audited at the phone's site. (The app starts using it on Day 11.)
+
+*Phone (connected app only; the demo is unchanged)*
+- **Layout:** the four connected files moved into the plan's folders (`app/`, `core/api`, `core/session`, `sync/`, `data/`, `rbac/`, `features/`). `main.dart` gained one optional `home:` parameter and nothing else; `check_demo_isolation.sh` passes.
+- **Sign-in:** username and password, then a code from the authenticator app for roles that use two-factor. The session (tokens and the last answer from `/me`) lives in the Keychain/Keystore next to the phone's own token.
+  - **Renewal** happens just before the access token ends, **one at a time**: the server spends a refresh token on use and treats a second use as theft, so overlapping callers share one renewal (tested). A renewal the server refuses signs the person out; one that can't reach the server doesn't (offline is normal).
+  - **Sign-out** deletes the tokens, the saved roster and the cached "who am I", and tells the server.
+- **Roster sync:** the snapshot is kept in the connected app's **own database** (`connected.db`, one row, replaced whole, remembering whose it is, `secure_delete` on). It shows at once on start, refreshes every 5 minutes and on pull-down with the ETag, and keeps the saved copy (with an "offline" note) when the server can't be reached. Someone else's saved roster is never shown.
+- **Role-adaptive home:** the highest role decides.
+  - **Staff:** today's shift (accept / decline with an optional reason), weekly off and holiday chips, what is coming up (night shifts say "next day"), the projects they work on, and a Punch button into the existing punching screens; Profile tab with their phone number (the one thing they may edit) and Sign out.
+  - **Supervisor / Manager / Admin:** a placeholder home showing the roster (places, people) and the way into punching; their real tools arrive on later days. No role yet: "No access yet".
+- **Before the home:** a password someone else chose must be changed first; a role that must use two-factor but hasn't set it up is told so; an app older than the server's `minAppVersion` is stopped with "Update needed".
+- **Tests:** backend 1576 (31 new); Flutter 268 (90 new: session 16, roster and sync 18, roles and version 8, screens 33, the HTTP calls 15) plus two real-server tests. I also broke the code on purpose in 19 ways (server: inactive people in the roster, an ETag that moves with the clock, a matching ETag never giving 304, a window too long, a person getting no place or calendars of their own, a phone rebound over someone, binding ignoring the phone's reach; phone: two overlapping renewals, sign-out keeping the tokens, offline renewal signing out, an expired session restored, no retry after renewal, someone else's roster shown, another site's holiday or weekly off, the lowest role getting the home, a backwards version check, the forced password change skipped) and every one is caught.
+- **End to end:** `real_server_test` now also signs in against a real server, downloads the roster, checks the ETag, accepts a shift, changes the phone number, shows that a reused refresh token ends the session, and signs out. `backend/scripts/seed_e2e.py` makes the throwaway company it needs and **refuses any database that already has accounts**; CI runs it.
+
+**Honest limits**
+- **Not tried on the iPhone by me.** Everything above is tested with widget tests, a loopback server and a real server, but the first run on the phone is yours (commands below).
+- **Biometric / PIN unlock of an existing session is not built.** It needs a native plugin (`local_auth`) that would be linked into the demo app too, plus an iOS usage description. I left it for the mobile-hardening day (21), where it belongs with the other app-lock controls.
+- **Two credentials coexist until Day 11:** the phone's own token (uploading punches, as before) and the person's session (roster). Punching still uses the local workers; the roster doesn't feed it yet.
+- **Two-factor set-up is not in the app.** An admin who hasn't set it up is told to ask for it (`app.cli mfa-setup`); a full enrolment screen comes with the admin tools.
+- **The roster is a whole snapshot,** not changes since a time (no `since`); fine for a site, to be revisited for very large companies. Managers' snapshots hold people and places, not other people's shifts (those are fetched on demand from Day 13).
+- "Today" on the staff home is the phone's own date, not the site's time zone; the new screens are English only.
+- Supervisor, manager and admin homes are placeholders by design.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-09-app-session
-mkdir -p lib/src/connected/{app,core/api,core/session,sync,data,rbac,features}
-git mv lib/src/connected/server_api.dart lib/src/connected/core/api/server_api.dart
-git mv lib/src/connected/device_token.dart lib/src/connected/core/session/device_token.dart
-git mv lib/src/connected/punch_sync.dart lib/src/connected/sync/punch_sync.dart
-git mv lib/src/connected/server_panel.dart lib/src/connected/features/server_panel.dart
-# fix imports, then:
-bash tool/check_demo_isolation.sh && dart analyze lib && flutter test
-# in a second terminal:  cd ~/Developer/work/trust_punch/backend && scripts/run-dev.sh
+cd ~/Developer/work/trust_punch
+git branch --show-current                                      # expect: day-09-app-session (already created here)
+flutter pub get                                                # no new packages
+bash tool/check_demo_isolation.sh && dart analyze lib test && flutter test    # expect: 268 passed, 2 skipped
+cd backend
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1576 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day09 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0009 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
+```
+
+**Try it on the phone** (a throwaway database, so your real data isn't touched):
+
+```bash
+cd ~/Developer/work/trust_punch/backend
+export TRUSTPUNCH_DB=/tmp/tp-phone.db
+rm -f /tmp/tp-phone.db*                      # the seed script needs an empty database
+.venv/bin/python scripts/seed_e2e.py         # prints a user name and a password: note them
+scripts/run-dev.sh                           # leave this running (second terminal)
+# first terminal:
+cd ~/Developer/work/trust_punch
+pkill -f "dartvm.*run -d"; pkill -f "devicectl device process launch"
 flutter run -d 00008101-00042D461105001E --flavor connected -t lib/main_connected.dart \
   --dart-define=API_BASE_URL=https://$(ipconfig getifaddr en0):8443 \
   --dart-define=API_DEV_CA=$(base64 -i backend/certs/dev-ca.pem)
-flutter run -d 00008101-00042D461105001E --flavor demo -t lib/main.dart   # demo still identical
 ```
 
-**Conclusion:** the connected app signs in, shows the right home per role, keeps the roster in sync, and the demo app is untouched.
+Sign in with the printed user and password. You should see "Hi Asha", today's shift waiting for you, tomorrow's below it, the project "E2E Tower", and a Punch button that opens the old punching screens. Try accept and decline, turn the server off and pull down (the offline note appears), then sign out. Then check the demo still runs: `flutter run -d 00008101-00042D461105001E --flavor demo -t lib/main.dart`.
+
+**Conclusion:**
+- The connected app signs people in safely, keeps the session, and shows the home for their role.
+- The roster is kept in sync (cheaply, when nothing changed) and works offline.
+- The demo app is unchanged in behaviour.
 
 ```bash
-git add lib/src/connected lib/main_connected.dart test/ backend/app/modules/devices backend/tests docs/openapi.json
-git commit -m "feat(app): sign-in with secure session, roster sync with ETag, role-adaptive home"
-git push -u origin day-09-app-session && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git add lib test backend/app backend/migrations backend/tests backend/scripts backend/README.md \
+        docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ .github/workflows/ci.yml CLAUDE.md
+git status --short                                             # nothing from data/ or certs/; the four old connected files show as moved
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(app): sign-in with secure session and one-at-a-time renewal, roster sync with ETag into its own database, role-adaptive homes; server roster endpoint and device binding" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-09-app-session
+gh pr create --fill --base main
+gh pr checks --watch
 ```
+
+**Then, only when every required check shows pass** (the backend job, "Flutter analyze + test" and "Phone code against a real server" are the slow ones):
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Start Day 10 only after it says MERGED.
+
+---
 
 ### Day 10 — Consent and face templates; week 2 review
 

@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
-import '../screens/supervisor_pin.dart';
-import '../services/supervisor_lock.dart';
-import '../store/attendance_store.dart';
-import 'punch_sync.dart';
-import 'server_api.dart';
+import '../../screens/supervisor_pin.dart';
+import '../../services/supervisor_lock.dart';
+import '../../store/attendance_store.dart';
+import '../sync/punch_sync.dart';
+import '../core/api/server_api.dart';
 
 /// The server line under the role picker of the connected app: whether the
 /// server answers, how many punches wait, and the way to pair the phone.
@@ -32,7 +32,8 @@ class ServerPanel extends StatelessWidget {
       return const _Line(
         icon: Icons.cloud_off_outlined,
         color: Colors.grey,
-        text: 'Connected app without a server address '
+        text:
+            'Connected app without a server address '
             '(build with --dart-define=API_BASE_URL=…)',
       );
     }
@@ -82,7 +83,7 @@ class ServerPanel extends StatelessWidget {
       Colors.green,
       waiting == 0
           ? 'Server: all sent'
-              '${last == null ? '' : ' · ${DateFormat('HH:mm').format(last)}'}'
+                '${last == null ? '' : ' · ${DateFormat('HH:mm').format(last)}'}'
           : 'Server: $waiting waiting',
     );
   }
@@ -107,23 +108,30 @@ class ServerPanel extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(sync.api.baseUrl.toString()),
                 const SizedBox(height: 12),
-                _Fact('Answers', health == null
-                    ? 'checking…'
-                    : health.ok
-                        ? 'yes · ${health.roundTrip?.inMilliseconds} ms'
-                        : 'no · ${health.error}'),
+                _Fact(
+                  'Answers',
+                  health == null
+                      ? 'checking…'
+                      : health.ok
+                      ? 'yes · ${health.roundTrip?.inMilliseconds} ms'
+                      : 'no · ${health.error}',
+                ),
                 if (clock != null)
-                  _Fact('Phone clock',
-                      clock.inSeconds.abs() < 2
-                          ? 'in step with the server'
-                          : 'off by ${clock.inSeconds.abs()} s'),
+                  _Fact(
+                    'Phone clock',
+                    clock.inSeconds.abs() < 2
+                        ? 'in step with the server'
+                        : 'off by ${clock.inSeconds.abs()} s',
+                  ),
                 _Fact('Paired', sync.paired ? 'yes' : 'no'),
                 _Fact('Waiting to send', '${sync.waiting}'),
                 if (sync.refused > 0)
                   _Fact('Refused by server', '${sync.refused}'),
                 if (sync.flags.isNotEmpty)
-                  _Fact('Flagged by server (this session)',
-                      '${sync.flags.length}'),
+                  _Fact(
+                    'Flagged by server (this session)',
+                    '${sync.flags.length}',
+                  ),
                 if (sync.lastOutcome case final o?) ...[
                   const SizedBox(height: 12),
                   // The answer to "Send now", so a tap never looks ignored.
@@ -133,12 +141,15 @@ class ServerPanel extends StatelessWidget {
                         : Theme.of(context).colorScheme.errorContainer,
                     child: ListTile(
                       dense: true,
-                      leading: Icon(o.problem == null
-                          ? Icons.check_circle_outline
-                          : Icons.error_outline),
+                      leading: Icon(
+                        o.problem == null
+                            ? Icons.check_circle_outline
+                            : Icons.error_outline,
+                      ),
                       title: Text(o.summary),
                       subtitle: Text(
-                          'Last try ${DateFormat('HH:mm:ss').format(o.at)}'),
+                        'Last try ${DateFormat('HH:mm:ss').format(o.at)}',
+                      ),
                     ),
                   ),
                 ],
@@ -199,15 +210,17 @@ class ServerPanel extends StatelessWidget {
       await sync.pair(codeText, nameText.isEmpty ? 'Phone' : nameText);
       messenger.showSnackBar(const SnackBar(content: Text('Paired')));
     } on ServerException catch (e) {
-      messenger.showSnackBar(SnackBar(
-        content: Text(switch (e.problem) {
-          ServerProblem.refused => 'Code not valid — ask for a new one',
-          ServerProblem.tooManyAttempts =>
-            'Too many wrong codes — wait 10 minutes',
-          ServerProblem.invalid => 'The code is 6 digits',
-          _ => 'Could not pair: ${e.message}',
-        }),
-      ));
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(switch (e.problem) {
+            ServerProblem.refused => 'Code not valid — ask for a new one',
+            ServerProblem.tooManyAttempts =>
+              'Too many wrong codes — wait 10 minutes',
+            ServerProblem.invalid => 'The code is 6 digits',
+            _ => 'Could not pair: ${e.message}',
+          }),
+        ),
+      );
     }
   }
 }
@@ -233,41 +246,41 @@ class _PairDialogState extends State<_PairDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: const Text('Pair with server'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Enter the 6-digit code the server shows '
-                '(run-dev.sh prints one; it works once, for 10 minutes).'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _code,
-              autofocus: true,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              decoration: const InputDecoration(labelText: 'Pairing code'),
-            ),
-            TextField(
-              controller: _name,
-              maxLength: 80,
-              decoration: const InputDecoration(labelText: 'Name this phone'),
-            ),
-          ],
+    title: const Text('Pair with server'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          'Enter the 6-digit code the server shows '
+          '(run-dev.sh prints one; it works once, for 10 minutes).',
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(
-              context,
-              (_code.text, _name.text.trim()),
-            ),
-            child: const Text('Pair'),
-          ),
-        ],
-      );
+        const SizedBox(height: 12),
+        TextField(
+          controller: _code,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          maxLength: 6,
+          decoration: const InputDecoration(labelText: 'Pairing code'),
+        ),
+        TextField(
+          controller: _name,
+          maxLength: 80,
+          decoration: const InputDecoration(labelText: 'Name this phone'),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () =>
+            Navigator.pop(context, (_code.text, _name.text.trim())),
+        child: const Text('Pair'),
+      ),
+    ],
+  );
 }
 
 class _Line extends StatelessWidget {
@@ -285,21 +298,21 @@ class _Line extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 18, color: color),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(text, style: Theme.of(context).textTheme.bodySmall),
-              ),
-            ],
+    onTap: onTap,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(text, style: Theme.of(context).textTheme.bodySmall),
           ),
-        ),
-      );
+        ],
+      ),
+    ),
+  );
 }
 
 class _Fact extends StatelessWidget {
@@ -310,12 +323,12 @@ class _Fact extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
-        child: Row(
-          children: [
-            Expanded(child: Text(label)),
-            Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
-          ],
-        ),
-      );
+    padding: const EdgeInsets.symmetric(vertical: 3),
+    child: Row(
+      children: [
+        Expanded(child: Text(label)),
+        Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+      ],
+    ),
+  );
 }

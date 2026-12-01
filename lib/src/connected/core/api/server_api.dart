@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'models.dart';
+
 /// Where the TrustPunch server is, if anywhere.
 ///
 /// Empty by default: the connected app then makes no network call at all.
@@ -48,6 +50,18 @@ enum ServerProblem {
   /// The phone is not (or no longer) paired: pair again.
   notPaired,
 
+  /// Wrong username or password, or the account is locked for a while.
+  badCredentials,
+
+  /// The person's session ended (or never was): sign in again.
+  signedOut,
+
+  /// Someone else chose the password; it must be changed before anything else.
+  passwordChangeRequired,
+
+  /// This role must set up two-factor authentication first.
+  mfaSetupRequired,
+
   /// The server's operator blocked this phone, or the pairing code was wrong.
   refused,
 
@@ -62,10 +76,13 @@ enum ServerProblem {
 }
 
 class ServerException implements Exception {
-  const ServerException(this.problem, this.message);
+  const ServerException(this.problem, this.message, {this.code});
 
   final ServerProblem problem;
   final String message;
+
+  /// The server's machine-readable reason, when it gave one.
+  final String? code;
 
   @override
   String toString() => message;
@@ -119,7 +136,8 @@ class ServerApi {
   /// unencrypted.
   static void _checkTransport(Uri url) {
     if (url.scheme == 'https') return;
-    final loopback = url.host == 'localhost' ||
+    final loopback =
+        url.host == 'localhost' ||
         (InternetAddress.tryParse(url.host)?.isLoopback ?? false);
     if (url.scheme == 'http' && loopback) return;
     throw ArgumentError('Server address must use https: $url');
@@ -130,7 +148,7 @@ class ServerApi {
     final context = ca == null
         ? SecurityContext(withTrustedRoots: true)
         : (SecurityContext(withTrustedRoots: false)
-          ..setTrustedCertificatesBytes(ca));
+            ..setTrustedCertificatesBytes(ca));
     return HttpClient(context: context)..connectionTimeout = _timeout;
   }
 
@@ -143,6 +161,27 @@ class ServerApi {
     Map<String, String>? query,
     Duration timeout = _timeout,
   }) async {
+    final (status, json, _) = await _send(
+      method,
+      path,
+      token: token,
+      body: body,
+      query: query,
+      timeout: timeout,
+    );
+    return (status, json);
+  }
+
+  /// Like [_request], and also the response headers (lower-case names).
+  Future<(int, Map<String, dynamic>, Map<String, String>)> _send(
+    String method,
+    String path, {
+    String? token,
+    Object? body,
+    Map<String, String>? query,
+    Map<String, String>? headers,
+    Duration timeout = _timeout,
+  }) async {
     final client = _client()..connectionTimeout = timeout;
     try {
       var url = baseUrl.resolve(path);
@@ -152,6 +191,7 @@ class ServerApi {
       if (token != null) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
+      headers?.forEach(request.headers.set);
       if (body != null) {
         final bytes = utf8.encode(jsonEncode(body));
         request.headers.contentType = ContentType.json;
@@ -163,10 +203,14 @@ class ServerApi {
       final json = text.isEmpty
           ? const <String, dynamic>{}
           : jsonDecode(text) as Map<String, dynamic>;
-      return (response.statusCode, json);
+      final seen = <String, String>{};
+      response.headers.forEach((name, values) => seen[name] = values.join(','));
+      return (response.statusCode, json, seen);
     } on HandshakeException {
       throw const ServerException(
-          ServerProblem.unreachable, 'Certificate not trusted');
+        ServerProblem.unreachable,
+        'Certificate not trusted',
+      );
     } on TimeoutException {
       throw const ServerException(ServerProblem.unreachable, 'No answer');
     } on IOException {
@@ -185,16 +229,13 @@ class ServerApi {
 
   static Never _fail(int status, Map<String, dynamic> body) {
     final detail = '${body['detail'] ?? 'HTTP $status'}';
-    throw ServerException(
-      switch (status) {
-        401 => ServerProblem.notPaired,
-        403 => ServerProblem.refused,
-        429 => ServerProblem.tooManyAttempts,
-        422 => ServerProblem.invalid,
-        _ => ServerProblem.other,
-      },
-      detail,
-    );
+    throw ServerException(switch (status) {
+      401 => ServerProblem.notPaired,
+      403 => ServerProblem.refused,
+      429 => ServerProblem.tooManyAttempts,
+      422 => ServerProblem.invalid,
+      _ => ServerProblem.other,
+    }, detail);
   }
 
   /// Asks the server whether it is up. Never throws: a server that cannot be
@@ -227,11 +268,11 @@ class ServerApi {
     required String deviceName,
     required String platform,
   }) async {
-    final (status, json) = await _request('POST', '/devices/pair', body: {
-      'code': code,
-      'deviceName': deviceName,
-      'platform': platform,
-    });
+    final (status, json) = await _request(
+      'POST',
+      '/devices/pair',
+      body: {'code': code, 'deviceName': deviceName, 'platform': platform},
+    );
     if (status != 200) _fail(status, json);
     return (json['deviceId'] as String, json['token'] as String);
   }
@@ -244,7 +285,8 @@ class ServerApi {
     String workerId,
     DateTime day,
   ) async {
-    final date = '${day.year.toString().padLeft(4, '0')}-'
+    final date =
+        '${day.year.toString().padLeft(4, '0')}-'
         '${day.month.toString().padLeft(2, '0')}-'
         '${day.day.toString().padLeft(2, '0')}';
     final (status, json) = await _request(
@@ -291,5 +333,161 @@ class ServerApi {
           '${e.key}': ids(e.value),
       },
     );
+  }
+
+  // ------------------------------------------------ a person's session
+
+  /// Why a person-facing call failed. Unlike the phone's own token (where a
+  /// 401 means "pair again"), here 401 means "sign in again".
+  static Never _failSession(int status, Map<String, dynamic> body) {
+    final detail = '${body['detail'] ?? 'HTTP $status'}';
+    final code = body['code'] as String?;
+    final problem = switch ((status, code)) {
+      (_, 'password_change_required') => ServerProblem.passwordChangeRequired,
+      (_, 'mfa_setup_required') => ServerProblem.mfaSetupRequired,
+      (401, _) => ServerProblem.signedOut,
+      (403, _) => ServerProblem.refused,
+      (429, _) => ServerProblem.tooManyAttempts,
+      (422, _) => ServerProblem.invalid,
+      _ => ServerProblem.other,
+    };
+    throw ServerException(problem, detail, code: code);
+  }
+
+  /// Signs in. Returns tokens, or a two-factor challenge to answer with
+  /// [verifyMfa]. A wrong password or a locked account is
+  /// [ServerProblem.badCredentials], and the server doesn't say which.
+  Future<LoginResult> login(String username, String password) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/auth/login',
+      body: {'username': username, 'password': password},
+    );
+    if (status == 401) {
+      throw ServerException(
+        ServerProblem.badCredentials,
+        '${json['detail'] ?? 'Wrong username or password'}',
+      );
+    }
+    if (status != 200) _failSession(status, json);
+    return LoginResult.fromJson(json);
+  }
+
+  /// Trades the challenge from [login] and a code from the authenticator app
+  /// (or a recovery code) for tokens.
+  Future<LoginResult> verifyMfa(String mfaToken, String code) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/auth/mfa/verify',
+      body: {'mfaToken': mfaToken, 'code': code},
+    );
+    if (status == 401) {
+      throw ServerException(
+        ServerProblem.badCredentials,
+        '${json['detail'] ?? 'That code is not right'}',
+      );
+    }
+    if (status != 200) _failSession(status, json);
+    return LoginResult.fromJson(json);
+  }
+
+  /// Spends the refresh token for a new pair. The old refresh token is dead
+  /// the moment this succeeds, so only one caller may do this at a time.
+  Future<SessionTokens> refresh(String refreshToken) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/auth/refresh',
+      body: {'refreshToken': refreshToken},
+    );
+    if (status != 200) _failSession(status, json);
+    return SessionTokens.fromJson(json);
+  }
+
+  /// Ends this session (or every one of the person's, with [everywhere]).
+  Future<void> logout(String accessToken, {bool everywhere = false}) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/auth/logout',
+      token: accessToken,
+      query: {'everywhere': '$everywhere'},
+    );
+    if (status != 204 && status != 200) _failSession(status, json);
+  }
+
+  Future<Me> me(String accessToken) async {
+    final (status, json) = await _request('GET', '/v1/me', token: accessToken);
+    if (status != 200) _failSession(status, json);
+    return Me.fromJson(json);
+  }
+
+  /// Changes the person's own phone number (null removes it).
+  Future<Me> setPhone(String accessToken, String? phone) async {
+    final (status, json) = await _request(
+      'PATCH',
+      '/v1/me',
+      token: accessToken,
+      body: {'phone': phone},
+    );
+    if (status != 200) _failSession(status, json);
+    return Me.fromJson(json);
+  }
+
+  Future<void> changePassword(
+    String accessToken,
+    String current,
+    String next,
+  ) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/me/password',
+      token: accessToken,
+      body: {'currentPassword': current, 'newPassword': next},
+    );
+    if (status == 403) {
+      throw ServerException(
+        ServerProblem.badCredentials,
+        '${json['detail'] ?? 'The current password is not right'}',
+      );
+    }
+    if (status != 204 && status != 200) _failSession(status, json);
+  }
+
+  /// The roster snapshot. With the [etag] of the copy the phone already has,
+  /// an unchanged roster comes back as [RosterResponse.unchanged].
+  Future<RosterResponse> roster(String accessToken, {String? etag}) async {
+    final (status, json, headers) = await _send(
+      'GET',
+      '/v1/sync/roster',
+      token: accessToken,
+      headers: {'if-none-match': ?etag},
+      timeout: const Duration(seconds: 20),
+    );
+    if (status == 304) return RosterResponse.unchanged(etag ?? headers['etag']);
+    if (status != 200) _failSession(status, json);
+    return RosterResponse.fresh(headers['etag'], json);
+  }
+
+  /// The person's answer to a rostered shift.
+  Future<void> answerShift(
+    String accessToken,
+    String assignmentId, {
+    required bool accept,
+    String? reason,
+  }) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/shift-assignments/${Uri.encodeComponent(assignmentId)}/'
+          '${accept ? 'accept' : 'decline'}',
+      token: accessToken,
+      body: accept || reason == null ? null : {'reason': reason},
+    );
+    if (status != 200) _failSession(status, json);
+  }
+
+  /// The server's version and the oldest app version it still accepts.
+  Future<ServerMeta> meta() async {
+    final (status, json) = await _request('GET', '/v1/meta/version');
+    if (status != 200) _failSession(status, json);
+    return ServerMeta.fromJson(json);
   }
 }

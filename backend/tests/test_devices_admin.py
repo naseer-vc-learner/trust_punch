@@ -129,6 +129,7 @@ class TestListAndBlock:
             "name",
             "platform",
             "siteId",
+            "boundUserId",
             "createdAt",
             "lastSeenAt",
             "blocked",

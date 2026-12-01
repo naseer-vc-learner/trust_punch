@@ -27,6 +27,7 @@ class TrustPunchApp extends StatelessWidget {
     required this.recognizer,
     required this.speech,
     this.pickerFooter,
+    this.home,
   });
 
   final AttendanceStore store;
@@ -37,6 +38,10 @@ class TrustPunchApp extends StatelessWidget {
   /// Shown under the role picker. Nothing in this (demo) app; the connected
   /// app (lib/main_connected.dart) puts its server line here.
   final Widget? pickerFooter;
+
+  /// Replaces the role picker as the first screen. Nothing in this (demo)
+  /// app; the connected app puts its sign-in and homes here.
+  final Widget? home;
 
   @override
   Widget build(BuildContext context) {
@@ -55,13 +60,14 @@ class TrustPunchApp extends StatelessWidget {
               isRtl(store.languageCode) ? TextDirection.rtl : TextDirection.ltr,
           child: child!,
         ),
-        home: RoleRoot(
-          store: store,
-          lock: lock,
-          recognizer: recognizer,
-          speech: speech,
-          pickerFooter: pickerFooter,
-        ),
+        home: home ??
+            RoleRoot(
+              store: store,
+              lock: lock,
+              recognizer: recognizer,
+              speech: speech,
+              pickerFooter: pickerFooter,
+            ),
       ),
     );
   }

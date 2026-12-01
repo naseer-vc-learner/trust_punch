@@ -579,6 +579,19 @@ def schedule(
     ]
 
 
+def rules_for(conn: Connection, tenant_id: str, employee: RowMapping) -> list[RowMapping]:
+    """Every weekly-off rule that applies to this person (company, their site, their team)."""
+    return repo.weekly_offs_for(conn, tenant_id, employee["home_site_id"], employee["team_id"])
+
+
+def holidays_for(
+    conn: Connection, tenant_id: str, employee: RowMapping, first_day: str, last_day: str
+) -> list[RowMapping]:
+    """The holidays that apply to this person between two days."""
+    rows = repo.holidays_between(conn, tenant_id, first_day, last_day)
+    return [h for h in rows if h["site_id"] is None or h["site_id"] == employee["home_site_id"]]
+
+
 # ------------------------------------------------------------- weekly offs
 
 
