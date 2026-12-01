@@ -25,7 +25,7 @@ from sqlalchemy import Connection, RowMapping
 
 from app.core import pagination
 from app.core.actor import By
-from app.core.domain import Invalid, NotFound
+from app.core.domain import Conflict, Invalid, NotFound
 from app.core.ratelimit import FailureLimiter
 from app.modules.audit import service as audit
 from app.modules.org import service as org
@@ -216,5 +216,37 @@ def set_blocked(
             site_id=device["site_id"],
             detail={"platform": device["platform"]},
         )
+        conn.commit()
+    return get(conn, tenant_id, device_id)
+
+
+def bind(conn: Connection, tenant_id: str, by: By, device_id: str, user_id: str) -> RowMapping:
+    """Makes this phone one person's own phone. A phone belongs to one person
+    at a time: binding to someone else needs an unbind first. Binding the same
+    person again changes nothing and logs nothing."""
+    device = get(conn, tenant_id, device_id)
+    current = device["bound_user_id"]
+    if current == user_id:
+        return device
+    if current is not None:
+        raise Conflict("That phone already belongs to someone else; unbind it first")
+    repo.set_bound_user(conn, device_id, user_id)
+    audit.record(
+        conn, tenant_id, "devices.bound", **by.audit(), object_type="device",
+        object_id=device_id, site_id=device["site_id"], detail={"user_id": user_id},
+    )  # fmt: skip
+    conn.commit()
+    return get(conn, tenant_id, device_id)
+
+
+def unbind(conn: Connection, tenant_id: str, by: By, device_id: str) -> RowMapping:
+    device = get(conn, tenant_id, device_id)
+    if device["bound_user_id"] is not None:
+        repo.set_bound_user(conn, device_id, None)
+        audit.record(
+            conn, tenant_id, "devices.unbound", **by.audit(), object_type="device",
+            object_id=device_id, site_id=device["site_id"],
+            detail={"user_id": device["bound_user_id"]},
+        )  # fmt: skip
         conn.commit()
     return get(conn, tenant_id, device_id)

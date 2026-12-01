@@ -2,9 +2,14 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:trust_punch/src/connected/device_token.dart';
-import 'package:trust_punch/src/connected/punch_sync.dart';
-import 'package:trust_punch/src/connected/server_api.dart';
+import 'package:trust_punch/src/connected/core/session/auth_session.dart';
+import 'package:trust_punch/src/connected/core/session/device_token.dart';
+import 'package:trust_punch/src/connected/core/session/session_store.dart';
+import 'package:trust_punch/src/connected/data/roster_database.dart';
+import 'package:trust_punch/src/connected/rbac/permissions.dart';
+import 'package:trust_punch/src/connected/sync/roster_sync.dart';
+import 'package:trust_punch/src/connected/sync/punch_sync.dart';
+import 'package:trust_punch/src/connected/core/api/server_api.dart';
 import 'package:trust_punch/src/models/attendance.dart';
 import 'package:trust_punch/src/store/attendance_store.dart';
 
@@ -18,78 +23,223 @@ import 'package:trust_punch/src/store/attendance_store.dart';
 final _server = Platform.environment['TRUSTPUNCH_TEST_SERVER'];
 final _code = Platform.environment['TRUSTPUNCH_PAIR_CODE'];
 
+/// From `backend/scripts/seed_e2e.py`, run on the same throwaway database.
+final _user = Platform.environment['TRUSTPUNCH_TEST_USER'];
+final _password = Platform.environment['TRUSTPUNCH_TEST_PASSWORD'];
+
 void main() {
-  test('pair, upload a day, resend it, and see the server flag a bad fix',
-      () async {
-    SharedPreferences.setMockInitialValues({});
-    final store = await AttendanceStore.load();
-    const site = Site(
-      id: 'e2e-site',
-      name: 'Gate A',
-      latitude: 25.2048,
-      longitude: 55.2708,
-      projectId: 'p1',
-    );
-    const asha = Worker(
-      id: 'e2e-w1',
-      employeeId: 'E1',
-      name: 'Asha',
-      embeddings: [],
-      projectId: 'p1',
-    );
-    await store.addSite(site);
-    await store.addWorker(asha);
-    final n = DateTime.now();
-    final day = DateTime(n.year, n.month, n.day - 1);
-    for (final (type, h, lat) in [
-      (PunchType.checkIn, 7, 25.2049),
-      // Claims to be at the gate but the fix is ~1 km away.
-      (PunchType.checkOut, 16, 25.2140),
-    ]) {
-      final at = day.add(Duration(hours: h));
-      await store.recordPunch(
-        store.planAt(asha.id, site, now: at),
-        Punch(
-          type: type,
-          at: at,
-          workerId: asha.id,
-          employeeId: asha.employeeId,
-          workerName: asha.name,
-          siteId: site.id,
-          siteName: site.name,
-          latitude: lat,
-          longitude: 55.2708,
-          distanceMeters: 11,
+  test(
+    'pair, upload a day, resend it, and see the server flag a bad fix',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = await AttendanceStore.load();
+      const site = Site(
+        id: 'e2e-site',
+        name: 'Gate A',
+        latitude: 25.2048,
+        longitude: 55.2708,
+        projectId: 'p1',
+      );
+      const asha = Worker(
+        id: 'e2e-w1',
+        employeeId: 'E1',
+        name: 'Asha',
+        embeddings: [],
+        projectId: 'p1',
+      );
+      await store.addSite(site);
+      await store.addWorker(asha);
+      final n = DateTime.now();
+      final day = DateTime(n.year, n.month, n.day - 1);
+      for (final (type, h, lat) in [
+        (PunchType.checkIn, 7, 25.2049),
+        // Claims to be at the gate but the fix is ~1 km away.
+        (PunchType.checkOut, 16, 25.2140),
+      ]) {
+        final at = day.add(Duration(hours: h));
+        await store.recordPunch(
+          store.planAt(asha.id, site, now: at),
+          Punch(
+            type: type,
+            at: at,
+            workerId: asha.id,
+            employeeId: asha.employeeId,
+            workerName: asha.name,
+            siteId: site.id,
+            siteName: site.name,
+            latitude: lat,
+            longitude: 55.2708,
+            distanceMeters: 11,
+          ),
+        );
+      }
+
+      final sync = PunchSync(
+        store: store,
+        api: ServerApi(baseUrl: Uri.parse(_server!)),
+        tokens: MemoryTokenStore(),
+        every: const Duration(hours: 1),
+      );
+      await sync.start();
+      await sync.checkHealth();
+      expect(sync.health?.ok, isTrue);
+      await sync.pair(_code!, 'e2e test');
+      await sync.syncNow();
+
+      expect(sync.problem, isNull);
+      expect(sync.waiting, 0);
+      final out = store.punchesFor(asha.id, day).last;
+      expect(
+        sync.flags[out.id],
+        containsAll(['far_from_site', 'distance_mismatch']),
+      );
+
+      // Resend everything: the server answers "already have it".
+      final again = await sync.api.uploadPunches((await sync.tokens.read())!, [
+        for (final p in store.punchesFor(asha.id, day)) sync.toServer(p),
+      ]);
+      expect(again.accepted, isEmpty);
+      expect(again.duplicates, hasLength(2));
+      sync.dispose();
+    },
+    skip: _server == null || _code == null
+        ? 'Set TRUSTPUNCH_TEST_SERVER and TRUSTPUNCH_PAIR_CODE to run'
+        : false,
+  );
+
+  test(
+    'sign in, download the roster, answer a shift, sign out',
+    () async {
+      final api = ServerApi(baseUrl: Uri.parse(_server!));
+      final store = MemorySessionStore();
+      final database = RosterDatabase.inMemory();
+      late final RosterSync sync;
+      final session = AuthSession(
+        api: api,
+        store: store,
+        onSignedOut: () async => sync.clear(),
+      );
+      sync = RosterSync(api: api, session: session, database: database);
+
+      // The version check works and this app is new enough.
+      final meta = await api.meta();
+      expect(meta.minAppVersion, isNotEmpty);
+
+      // A wrong password is refused, and keeps nothing.
+      await expectLater(
+        session.signIn(_user!, 'not the password'),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.problem,
+            'problem',
+            ServerProblem.badCredentials,
+          ),
         ),
       );
-    }
+      expect(store.session, isNull);
 
-    final sync = PunchSync(
-      store: store,
-      api: ServerApi(baseUrl: Uri.parse(_server!)),
-      tokens: MemoryTokenStore(),
-      every: const Duration(hours: 1),
-    );
-    await sync.start();
-    await sync.checkHealth();
-    expect(sync.health?.ok, isTrue);
-    await sync.pair(_code!, 'e2e test');
-    await sync.syncNow();
+      // The right one signs in, and says who and what role.
+      expect(await session.signIn(_user!, _password!), SignInStep.done);
+      expect(session.signedIn, isTrue);
+      expect(homeFor(session.me!.roles), HomeKind.staff);
+      expect(session.me!.employeeId, isNotNull);
+      expect(session.me!.passwordChangeRequired, isFalse);
+      expect(store.session!.tokens.refreshToken, isNotEmpty);
 
-    expect(sync.problem, isNull);
-    expect(sync.waiting, 0);
-    final out = store.punchesFor(asha.id, day).last;
-    expect(sync.flags[out.id], containsAll(['far_from_site', 'distance_mismatch']));
+      // The roster: her place and its zone, her shifts, her work.
+      await sync.refresh();
+      expect(sync.lastProblem, isNull);
+      final roster = sync.roster!;
+      expect(roster.me.employeeId, session.me!.employeeId);
+      final site = roster.sites.singleWhere((s) => s.name == 'E2E Gate');
+      expect(site.geofences.single.radiusM, 80);
+      expect(roster.myShifts.length, greaterThanOrEqualTo(2));
+      expect(roster.myShifts.first.status, 'pending');
+      expect(
+        roster.template(roster.myShifts.first.templateId)!.timeRange,
+        '09:00–17:00',
+      );
+      expect(roster.myAssignments.single.projectName, 'E2E Tower');
 
-    // Resend everything: the server answers "already have it".
-    final again = await sync.api.uploadPunches(
-      (await sync.tokens.read())!,
-      [for (final p in store.punchesFor(asha.id, day)) sync.toServer(p)],
-    );
-    expect(again.accepted, isEmpty);
-    expect(again.duplicates, hasLength(2));
-    sync.dispose();
-  }, skip: _server == null || _code == null
-      ? 'Set TRUSTPUNCH_TEST_SERVER and TRUSTPUNCH_PAIR_CODE to run'
-      : false);
+      // Asking again with the same ETag downloads nothing.
+      final token = (await session.accessToken())!;
+      final etag = database.read(session.me!.id)!.etag;
+      expect(etag, isNotNull);
+      expect((await api.roster(token, etag: etag)).notModified, isTrue);
+
+      // Accept her first shift: the server records it and the roster follows.
+      final first = roster.myShifts.first;
+      await session.authorized(
+        (t) => api.answerShift(t, first.id, accept: true),
+      );
+      await sync.refresh();
+      expect(
+        sync.roster!.myShifts.singleWhere((s) => s.id == first.id).status,
+        'accepted',
+      );
+      expect(database.read(session.me!.id)!.etag, isNot(etag));
+
+      // Her phone number, the one thing she changes.
+      await session.setPhone('+971501234567');
+      expect(session.me!.phone, '+971501234567');
+      await session.setPhone(null);
+
+      // Renewal, on a separate sign-in so it can't disturb the one above: the new
+      // token works, the old access token is dead, and spending the old refresh
+      // token again (what two overlapping refreshes would do) ends the session.
+      final other = (await api.login(_user!, _password!)).tokens!;
+      final renewed = await api.refresh(other.refreshToken);
+      expect((await api.me(renewed.accessToken)).username, _user);
+      await expectLater(
+        api.me(other.accessToken),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.problem,
+            'problem',
+            ServerProblem.signedOut,
+          ),
+        ),
+      );
+      await expectLater(
+        api.refresh(other.refreshToken),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.problem,
+            'problem',
+            ServerProblem.signedOut,
+          ),
+        ),
+      );
+      await expectLater(
+        api.me(renewed.accessToken),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.problem,
+            'problem',
+            ServerProblem.signedOut,
+          ),
+        ),
+        reason: 'reuse of a spent refresh token ends the whole session',
+      );
+
+      // Signing out ends it on the server and wipes the phone.
+      final live = store.session!.tokens.accessToken;
+      await session.signOut();
+      expect(store.session, isNull);
+      expect(sync.roster, isNull);
+      await expectLater(
+        api.me(live),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.problem,
+            'problem',
+            ServerProblem.signedOut,
+          ),
+        ),
+      );
+    },
+    skip: _server == null || _user == null || _password == null
+        ? 'Set TRUSTPUNCH_TEST_SERVER and the seed script\'s user and password to run'
+        : false,
+  );
 }

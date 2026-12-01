@@ -235,6 +235,10 @@ class TestDayOneRoutesAreGated:
         ("POST", "/v1/holidays"): "shifts.manage",
         ("PATCH", "/v1/holidays/{holiday_id}"): "shifts.manage",
         ("DELETE", "/v1/holidays/{holiday_id}"): "shifts.manage",
+        # Day 9
+        ("GET", "/v1/sync/roster"): "sites.read",
+        ("POST", "/v1/devices/{device_id}/bind"): "users.update",
+        ("POST", "/v1/devices/{device_id}/unbind"): "users.update",
     }
 
     def test_each_route_needs_the_permission_it_should(self):
@@ -248,6 +252,7 @@ class TestDayOneRoutesAreGated:
             "/v1/tenant", "/v1/regions", "/v1/sites", "/v1/teams", "/v1/departments",
             "/v1/projects", "/v1/pair-codes", "/v1/employees", "/v1/agencies", "/v1/agency-documents",
             "/v1/users", "/v1/shifts", "/v1/shift-assignments", "/v1/weekly-offs", "/v1/holidays",
+            "/v1/sync",
         )  # fmt: skip
         for r in route_access(create_app()):
             if r.path.startswith(prefixes) or r.path.startswith("/v1/devices/{"):

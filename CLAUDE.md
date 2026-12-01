@@ -57,9 +57,19 @@ lib/
     store/attendance_store.dart  all state, in-memory punch index, hours/break/flag maths
     store/attendance_database.dart  SQLite: one row per punch / record, WAL;
                                  punch ids + upload outbox (schema 2)
-    connected/                   connected app only: server_api (HTTPS, dev CA
-                                 pin), punch_sync (outbox upload), device_token
-                                 (Keychain), server_panel (picker line, pairing)
+    connected/                   connected app only (see backend/README.md):
+      app/connected_gate.dart      sign-in -> role home; update-needed, forced
+                                 password change, two-factor notices
+      core/api/                  server_api (HTTPS, dev CA pin; device-token and
+                                 session calls), models
+      core/session/              auth_session (one-at-a-time renewal, sign-out
+                                 wipes), session_store (Keychain), device_token
+      sync/                      punch_sync (outbox upload), roster_sync (ETag)
+      data/                      roster (typed snapshot), roster_database
+                                 (connected.db, separate from attendance.db)
+      rbac/permissions.dart      role -> which home (the server decides access)
+      features/                  auth, staff_home, overview (supervisor / manager
+                                 / admin placeholders), profile, server_panel
     i18n/phrases.dart            spoken lines + language list
     i18n/ui_text.dart            on-screen text (enum T), isRtl()
     services/
@@ -182,6 +192,15 @@ in the console; release builds collect nothing.
   `PunchGuards.checkedInElsewhere`; offline or unpaired it can't tell and
   lets the punch through, and the server flags `other_phone` on upload. A
   checkout not yet uploaded from phone A can still block phone B briefly.
+- **Two credentials in the connected app (until Day 11):** the phone's own
+  device token (pairing code; uploads punches, as before) and the person's
+  session (sign-in; roster, shifts). Punching still uses the local workers; the
+  roster doesn't feed it yet. The session lives in the Keychain/Keystore and
+  is renewed one request at a time (the server treats a reused refresh token as
+  theft); signing out wipes the tokens and the saved roster. With no
+  `API_BASE_URL` the connected app opens straight on the punching screens.
+- **Never run `dart format lib`** (or on any folder you didn't write): it
+  reformats the demo's files. Format only `lib/src/connected` and new tests.
 - **Server sync is offline-first** (connected app only): every saved punch
   has a permanent id (`newPunchId`, UUID v4) and sits in the outbox
   (`punches.synced`) until the server has it; resends are harmless. Pairing

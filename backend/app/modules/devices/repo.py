@@ -112,3 +112,7 @@ def set_blocked(conn: Connection, device_id: str, blocked: bool) -> None:
     conn.execute(
         sa.update(devices).where(devices.c.id == device_id).values(blocked=1 if blocked else 0)
     )
+
+
+def set_bound_user(conn: Connection, device_id: str, user_id: str | None) -> None:
+    conn.execute(sa.update(devices).where(devices.c.id == device_id).values(bound_user_id=user_id))

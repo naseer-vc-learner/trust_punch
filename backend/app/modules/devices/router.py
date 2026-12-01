@@ -10,6 +10,8 @@ unversioned paths today's app still uses, until the app moves (plan, Day 11).
     GET  /v1/devices                list paired devices
     POST /v1/devices/{id}/block     stop a lost phone uploading
     POST /v1/devices/{id}/unblock   let it again
+    POST /v1/devices/{id}/bind      make it one person's own phone ({"userId": ...})
+    POST /v1/devices/{id}/unbind
 """
 
 from typing import Annotated, Literal
@@ -24,6 +26,7 @@ from app.core.actor import By
 from app.core.db import Conn
 from app.core.domain import Invalid
 from app.core.schemas import Page, Strict
+from app.modules.employees import service as employees
 from app.modules.org import service as org
 from app.modules.roles.deps import Access, require
 from app.rbac.policy import Resource
@@ -70,6 +73,7 @@ class DeviceOut(BaseModel):
     name: str
     platform: str
     siteId: str | None
+    boundUserId: str | None  # "my own phone": the one person it belongs to
     createdAt: str
     lastSeenAt: str | None
     blocked: bool
@@ -113,6 +117,7 @@ def _out(r: RowMapping) -> DeviceOut:
         name=r["name"],
         platform=r["platform"],
         siteId=r["site_id"],
+        boundUserId=r["bound_user_id"],
         createdAt=r["created_at"],
         lastSeenAt=r["last_seen_at"],
         blocked=bool(r["blocked"]),
@@ -181,3 +186,45 @@ def unblock(
     _device_for(access, conn, device_id)
     row = service.set_blocked(conn, access.principal.tenant_id, _by(access), device_id, False)
     return _out(row)
+
+
+class BindRequest(Strict):
+    userId: str = Field(min_length=1, max_length=64)
+
+
+def _may_manage_device(access: Access, conn: Conn, row: RowMapping) -> None:
+    """Binding needs the right over the phone (as for blocking it) as well as
+    over the person; a phone or person out of reach looks like it isn't there."""
+    seen = Access(access.principal, access.actor, "devices.block")
+    _device_for(seen, conn, row["id"])
+
+
+@admin_router.post("/devices/{device_id}/bind", response_model=DeviceOut)
+def bind(
+    device_id: Id,
+    body: BindRequest,
+    access: Annotated[Access, require("users.update")],
+    conn: Conn,
+) -> DeviceOut:
+    tenant_id = access.principal.tenant_id
+    row = service.get(conn, tenant_id, device_id)
+    _may_manage_device(access, conn, row)
+    place = employees.user_resource(conn, tenant_id, body.userId, owner=False)
+    if place is None or not access.allows(place):
+        raise Invalid("There is no such account")
+    return _out(service.bind(conn, tenant_id, _by(access), device_id, body.userId))
+
+
+@admin_router.post("/devices/{device_id}/unbind", response_model=DeviceOut)
+def unbind(
+    device_id: Id, access: Annotated[Access, require("users.update")], conn: Conn
+) -> DeviceOut:
+    tenant_id = access.principal.tenant_id
+    row = service.get(conn, tenant_id, device_id)
+    _may_manage_device(access, conn, row)
+    bound = row["bound_user_id"]
+    if bound is not None:
+        place = employees.user_resource(conn, tenant_id, bound, owner=False)
+        if place is None or not access.allows(place):
+            raise HTTPException(404, "Not found")
+    return _out(service.unbind(conn, tenant_id, _by(access), device_id))

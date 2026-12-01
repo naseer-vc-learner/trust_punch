@@ -1,5 +1,5 @@
 """The devices and pair_codes tables (made in 0001, tenant column in 0002,
-site columns in 0006)."""
+site columns in 0006, bound user in 0009)."""
 
 import sqlalchemy as sa
 
@@ -25,6 +25,13 @@ devices = sa.Table(
     ),
     # The site this device was paired for (kiosks, from Day 16); empty = not tied to one.
     sa.Column("site_id", sa.Text, sa.ForeignKey("sites.id", name="fk_devices_site_id_sites")),
+    # "My own phone": the one person this phone belongs to (migration 0009). Empty
+    # for shared phones such as a gate kiosk.
+    sa.Column(
+        "bound_user_id",
+        sa.Text,
+        sa.ForeignKey("users.id", name="fk_devices_bound_user_id_users"),
+    ),
     sa.Index("devices_tenant", "tenant_id"),
     sa.Index("ix_devices_site_id", "site_id"),
 )
