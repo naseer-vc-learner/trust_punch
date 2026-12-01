@@ -249,6 +249,25 @@ site, a shift, a project and one staff account `e2e.staff`. You give it the
 password in `TRUSTPUNCH_TEST_PASSWORD`; it never prints it. It refuses a database
 that already has accounts (use a fresh, empty file) or the normal one.
 
+## Consent and face data
+
+Face and location are used only after the person agrees to the exact wording.
+
+- `GET /v1/privacy/notices` gives the wording and its version (the server owns both;
+  the text in `app/modules/privacy/notices.py` is a **draft that needs legal review**).
+- `POST /v1/employees/{id}/consents` (`{"kind": "face", "textVersion": ...}`) records
+  agreement. An old version is refused with `409 notice_changed`. One agreement per kind
+  is in force. `POST .../consents/{id}/withdraw` ends it.
+- `POST /v1/employees/{id}/face-templates` takes 1–12 templates (192 numbers each) and
+  needs a face agreement in force (`409 consent_required`). They replace the earlier set
+  and are stored sealed (AES-256-GCM, a key per company derived from the master key,
+  bound to the row). `GET` shows counts and labels only; **no route returns the numbers**.
+  The photo never reaches the server.
+- Templates are deleted when the face agreement is withdrawn (same transaction), when
+  the employee is deactivated, and by `DELETE .../face-templates` (`face.delete`).
+  Staff erase their own data by withdrawing.
+- Numbers are never logged or written to the audit log; it records only the count.
+
 ## The audit log
 
 Every sign-in, failure, sign-out, password change, two-factor change, account

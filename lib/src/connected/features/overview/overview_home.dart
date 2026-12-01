@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../core/api/server_api.dart';
 import '../../core/session/auth_session.dart';
 import '../../rbac/permissions.dart';
 import '../../sync/roster_sync.dart';
+import '../privacy/privacy_section.dart';
 import '../profile/profile_tab.dart';
 
 /// The home for everyone above staff, for now: what the roster says about the
@@ -16,9 +18,11 @@ class OverviewHome extends StatefulWidget {
     super.key,
     required this.heading,
     required this.blurb,
+    required this.api,
     required this.session,
     required this.rosterSync,
     required this.openPunching,
+    this.enrollFace,
   });
 
   /// "Crew", "Team", "Company"...: what this role looks after.
@@ -26,9 +30,11 @@ class OverviewHome extends StatefulWidget {
 
   /// What is still to come for this role.
   final String blurb;
+  final ServerApi api;
   final AuthSession session;
   final RosterSync rosterSync;
   final VoidCallback openPunching;
+  final EnrollFace? enrollFace;
 
   @override
   State<OverviewHome> createState() => _OverviewHomeState();
@@ -48,7 +54,12 @@ class _OverviewHomeState extends State<OverviewHome> {
               listenable: widget.rosterSync,
               builder: (context, _) => _overview(context, me?.displayName, top),
             )
-          : ProfileTab(session: widget.session, rosterSync: widget.rosterSync),
+          : ProfileTab(
+              session: widget.session,
+              rosterSync: widget.rosterSync,
+              api: widget.api,
+              enrollFace: widget.enrollFace,
+            ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
@@ -196,14 +207,18 @@ class _Count extends StatelessWidget {
 class SupervisorHome extends StatelessWidget {
   const SupervisorHome({
     super.key,
+    required this.api,
     required this.session,
     required this.rosterSync,
     required this.openPunching,
+    this.enrollFace,
   });
 
+  final ServerApi api;
   final AuthSession session;
   final RosterSync rosterSync;
   final VoidCallback openPunching;
+  final EnrollFace? enrollFace;
 
   @override
   Widget build(BuildContext context) => OverviewHome(
@@ -211,9 +226,11 @@ class SupervisorHome extends StatelessWidget {
     blurb:
         'Coming: the live crew board, shift handover and the people '
         'you look after.',
+    api: api,
     session: session,
     rosterSync: rosterSync,
     openPunching: openPunching,
+    enrollFace: enrollFace,
   );
 }
 
@@ -221,14 +238,18 @@ class SupervisorHome extends StatelessWidget {
 class ManagerHome extends StatelessWidget {
   const ManagerHome({
     super.key,
+    required this.api,
     required this.session,
     required this.rosterSync,
     required this.openPunching,
+    this.enrollFace,
   });
 
+  final ServerApi api;
   final AuthSession session;
   final RosterSync rosterSync;
   final VoidCallback openPunching;
+  final EnrollFace? enrollFace;
 
   @override
   Widget build(BuildContext context) => OverviewHome(
@@ -236,9 +257,11 @@ class ManagerHome extends StatelessWidget {
     blurb:
         'Coming: approvals (leave, corrections, overtime), the '
         'timesheets and the dashboard.',
+    api: api,
     session: session,
     rosterSync: rosterSync,
     openPunching: openPunching,
+    enrollFace: enrollFace,
   );
 }
 
@@ -246,14 +269,18 @@ class ManagerHome extends StatelessWidget {
 class AdminHome extends StatelessWidget {
   const AdminHome({
     super.key,
+    required this.api,
     required this.session,
     required this.rosterSync,
     required this.openPunching,
+    this.enrollFace,
   });
 
+  final ServerApi api;
   final AuthSession session;
   final RosterSync rosterSync;
   final VoidCallback openPunching;
+  final EnrollFace? enrollFace;
 
   @override
   Widget build(BuildContext context) => OverviewHome(
@@ -261,8 +288,10 @@ class AdminHome extends StatelessWidget {
     blurb:
         'Coming: setup for places, people, shifts and policies, and '
         'reports.',
+    api: api,
     session: session,
     rosterSync: rosterSync,
     openPunching: openPunching,
+    enrollFace: enrollFace,
   );
 }

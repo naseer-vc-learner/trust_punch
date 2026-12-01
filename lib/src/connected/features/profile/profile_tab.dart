@@ -6,6 +6,7 @@ import '../../core/session/auth_session.dart';
 import '../../rbac/permissions.dart';
 import '../../sync/roster_sync.dart';
 import '../auth/messages.dart';
+import '../privacy/privacy_section.dart';
 
 /// Who is signed in, their phone number (the one thing a person may change
 /// about themselves), when the roster was last updated, and sign out.
@@ -14,10 +15,17 @@ class ProfileTab extends StatelessWidget {
     super.key,
     required this.session,
     required this.rosterSync,
+    this.api,
+    this.enrollFace,
   });
 
   final AuthSession session;
   final RosterSync rosterSync;
+
+  /// With these, a person who has an employee record and may enrol sees their
+  /// privacy choices (face and location) here.
+  final ServerApi? api;
+  final EnrollFace? enrollFace;
 
   Future<void> _editPhone(BuildContext context) async {
     final me = session.me;
@@ -135,6 +143,16 @@ class ProfileTab extends StatelessWidget {
                 onPressed: rosterSync.refreshing ? null : rosterSync.refresh,
               ),
             ),
+            if (api != null &&
+                me?.employeeId != null &&
+                Permissions.of(me).has('face.enroll'))
+              PrivacySection(
+                key: ValueKey(me!.employeeId),
+                api: api!,
+                session: session,
+                employeeId: me.employeeId!,
+                enrollFace: enrollFace,
+              ),
             const SizedBox(height: 24),
             OutlinedButton.icon(
               key: const Key('sign-out'),

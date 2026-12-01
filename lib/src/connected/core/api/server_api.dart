@@ -200,9 +200,13 @@ class ServerApi {
       }
       final response = await request.close().timeout(timeout);
       final text = await response.transform(utf8.decoder).join();
-      final json = text.isEmpty
+      final decoded = text.isEmpty ? null : jsonDecode(text);
+      // A list comes back as {'items': [...]}, so callers read one shape.
+      final json = decoded is Map<String, dynamic>
+          ? decoded
+          : decoded == null
           ? const <String, dynamic>{}
-          : jsonDecode(text) as Map<String, dynamic>;
+          : <String, dynamic>{'items': decoded};
       final seen = <String, String>{};
       response.headers.forEach((name, values) => seen[name] = values.join(','));
       return (response.statusCode, json, seen);
@@ -489,5 +493,108 @@ class ServerApi {
     final (status, json) = await _request('GET', '/v1/meta/version');
     if (status != 200) _failSession(status, json);
     return ServerMeta.fromJson(json);
+  }
+
+  // -------------------------------------------- privacy: consent and face
+
+  static List<Map<String, dynamic>> _items(Map<String, dynamic> json) => [
+    for (final e in json['items'] as List? ?? [])
+      if (e is Map<String, dynamic>) e,
+  ];
+
+  /// The wording people agree to, with its version.
+  Future<List<PrivacyNotice>> privacyNotices(String accessToken) async {
+    final (status, json) = await _request(
+      'GET',
+      '/v1/privacy/notices',
+      token: accessToken,
+    );
+    if (status != 200) _failSession(status, json);
+    return [for (final j in _items(json)) PrivacyNotice.fromJson(j)];
+  }
+
+  /// A person's agreements, oldest first.
+  Future<List<Consent>> consents(String accessToken, String employeeId) async {
+    final (status, json) = await _request(
+      'GET',
+      '/v1/employees/${Uri.encodeComponent(employeeId)}/consents',
+      token: accessToken,
+    );
+    if (status != 200) _failSession(status, json);
+    return [for (final j in _items(json)) Consent.fromJson(j)];
+  }
+
+  /// Records that the person agreed to the [kind] notice at [textVersion].
+  /// A changed wording is refused with the code `notice_changed`.
+  Future<Consent> giveConsent(
+    String accessToken,
+    String employeeId, {
+    required String kind,
+    required String textVersion,
+  }) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/employees/${Uri.encodeComponent(employeeId)}/consents',
+      token: accessToken,
+      body: {'kind': kind, 'textVersion': textVersion},
+    );
+    if (status != 200 && status != 201) _failSession(status, json);
+    return Consent.fromJson(json);
+  }
+
+  /// Withdraws an agreement. For `face` the server deletes the person's face
+  /// data at the same moment; the result says how many templates went.
+  Future<({Consent consent, int templatesDeleted})> withdrawConsent(
+    String accessToken,
+    String employeeId,
+    String consentId,
+  ) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/employees/${Uri.encodeComponent(employeeId)}/consents/'
+          '${Uri.encodeComponent(consentId)}/withdraw',
+      token: accessToken,
+    );
+    if (status != 200) _failSession(status, json);
+    return (
+      consent: Consent.fromJson(json['consent'] as Map<String, dynamic>),
+      templatesDeleted: (json['templatesDeleted'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Future<FaceStatus> faceStatus(String accessToken, String employeeId) async {
+    final (status, json) = await _request(
+      'GET',
+      '/v1/employees/${Uri.encodeComponent(employeeId)}/face-templates',
+      token: accessToken,
+    );
+    if (status != 200) _failSession(status, json);
+    return FaceStatus.fromJson(json);
+  }
+
+  /// Sends the numbers made from the person's face (never a photo), replacing
+  /// any they had. Needs a face agreement in force, named by [consentId].
+  Future<FaceStatus> uploadFaceTemplates(
+    String accessToken,
+    String employeeId, {
+    required String consentId,
+    required List<List<double>> embeddings,
+    String model = 'mobilefacenet-192',
+  }) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/employees/${Uri.encodeComponent(employeeId)}/face-templates',
+      token: accessToken,
+      body: {
+        'consentId': consentId,
+        'model': model,
+        'templates': [
+          for (final e in embeddings) {'embedding': e},
+        ],
+      },
+      timeout: const Duration(seconds: 30),
+    );
+    if (status != 200 && status != 201) _failSession(status, json);
+    return FaceStatus.fromJson(json);
   }
 }

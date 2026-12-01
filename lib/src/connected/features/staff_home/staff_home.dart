@@ -6,6 +6,7 @@ import '../../core/session/auth_session.dart';
 import '../../data/roster.dart';
 import '../../sync/roster_sync.dart';
 import '../auth/messages.dart';
+import '../privacy/privacy_section.dart';
 import '../profile/profile_tab.dart';
 
 /// A staff member's home: today's shift and what is coming up (with accept and
@@ -18,6 +19,7 @@ class StaffHome extends StatefulWidget {
     required this.session,
     required this.rosterSync,
     required this.openPunching,
+    this.enrollFace,
     this.clock,
   });
 
@@ -25,6 +27,9 @@ class StaffHome extends StatefulWidget {
   final AuthSession session;
   final RosterSync rosterSync;
   final VoidCallback openPunching;
+
+  /// Opens the phone's face-capture screen (null where there is no camera).
+  final EnrollFace? enrollFace;
 
   /// The current time; tests set it.
   final DateTime Function()? clock;
@@ -78,7 +83,12 @@ class _StaffHomeState extends State<StaffHome> {
               listenable: widget.rosterSync,
               builder: (context, _) => _home(context),
             )
-          : ProfileTab(session: widget.session, rosterSync: widget.rosterSync),
+          : ProfileTab(
+              session: widget.session,
+              rosterSync: widget.rosterSync,
+              api: widget.api,
+              enrollFace: widget.enrollFace,
+            ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),

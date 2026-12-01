@@ -1,0 +1,9 @@
+# Findings the secret scanner reports but that are not secrets. Each line is one
+# exact finding (commit:file:rule:line), so a real key anywhere else is still caught.
+#
+# The old Firebase demo project (kept in _old_firebase_app/ for reference) was a
+# placeholder: project id "demo-trustpunch", an all-zero app id, and an API key
+# made of demo text and zeros. It was never a real Google project, so there is
+# nothing to revoke. Both lines come from the first commit (25 Nov 2026).
+5c012d4ce44968b50f474d431cc95900a13b9303:_old_firebase_app/lib/firebase_options.dart:gcp-api-key:32
+5c012d4ce44968b50f474d431cc95900a13b9303:android/app/google-services.json:gcp-api-key:18

@@ -159,6 +159,7 @@ class TestDenyByDefault:
         assert "self" in kinds[("POST", "/v1/me/mfa/totp/setup")]
         assert "self" in kinds[("GET", "/v1/me/sessions")]
         assert "self" in kinds[("PATCH", "/v1/me")]
+        assert "self" in kinds[("GET", "/v1/privacy/notices")]
 
 
 class TestDayOneRoutesAreGated:
@@ -239,6 +240,13 @@ class TestDayOneRoutesAreGated:
         ("GET", "/v1/sync/roster"): "sites.read",
         ("POST", "/v1/devices/{device_id}/bind"): "users.update",
         ("POST", "/v1/devices/{device_id}/unbind"): "users.update",
+        # Day 10
+        ("GET", "/v1/employees/{employee_id}/consents"): "face.enroll",
+        ("POST", "/v1/employees/{employee_id}/consents"): "face.enroll",
+        ("POST", "/v1/employees/{employee_id}/consents/{consent_id}/withdraw"): "face.enroll",
+        ("GET", "/v1/employees/{employee_id}/face-templates"): "face.enroll",
+        ("POST", "/v1/employees/{employee_id}/face-templates"): "face.enroll",
+        ("DELETE", "/v1/employees/{employee_id}/face-templates"): "face.delete",
     }
 
     def test_each_route_needs_the_permission_it_should(self):
