@@ -4,9 +4,12 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.db import connect
+from app.core.actor import OPERATOR
+from app.core.config import DEFAULT_TENANT_ID as T1
+from app.core.db import connect, engine
 from app.main import app
-from tests.helpers import pair_code
+from app.modules.org import service as org
+from tests.helpers import make_employee, make_site, pair_code
 
 client = TestClient(app)
 
@@ -17,7 +20,9 @@ NEAR = (25.20507, 55.2708)  # ~30 m north
 
 def _token(name: str = "Gate phone") -> str:
     code = pair_code()
-    r = client.post("/devices/pair", json={"code": code, "deviceName": name, "platform": "android"})
+    r = client.post(
+        "/v1/devices/pair", json={"code": code, "deviceName": name, "platform": "android"}
+    )
     return r.json()["token"]
 
 
@@ -41,13 +46,27 @@ def _punch(type_: str, when: datetime, **over) -> dict:
 
 def _send(token: str, punches: list[dict], sent_at: datetime | None = None):
     return client.post(
-        "/punches/batch",
+        "/v1/punches:batch",
         headers={"Authorization": f"Bearer {token}"},
         json={
             "sentAt": (sent_at or datetime.now(UTC)).isoformat(),
             "punches": punches,
         },
     )
+
+
+@pytest.fixture(autouse=True)
+def roster():
+    """The company knows Asha (code E1) and has a site whose zone covers Gate A, so a
+    normal punch is recognised and carries no roster flags."""
+    site = make_site("Gate A")
+    with engine().connect() as conn:
+        org.add_geofence(
+            conn, T1, OPERATOR, site, name="Gate", lat=SITE["siteLat"], lng=SITE["siteLng"],
+            radius_m=100, max_accuracy_m=None,
+        )  # fmt: skip
+    make_employee("E1", "Asha", site=site)
+    return site
 
 
 @pytest.fixture
@@ -112,7 +131,8 @@ class TestServerChecks:
 
     def test_automatic_punches_skip_the_location_check(self, token):
         auto = _punch("checkIn", _today(7), lat=0.0, lng=0.0, distance=0.0, auto=True)
-        assert auto["id"] not in _send(token, [auto]).json()["flags"]
+        flags = _send(token, [auto]).json()["flags"].get(auto["id"], [])
+        assert "far_from_site" not in flags and "distance_mismatch" not in flags
 
     def test_a_phone_clock_off_by_minutes(self, token):
         p = _punch("checkIn", _today(7))
@@ -185,8 +205,8 @@ class TestOnePhonePerSession:
     def _open(self, token: str, worker: str = "w1") -> dict:
         day = (_today(7) + timedelta(hours=4)).date().isoformat()
         r = client.get(
-            f"/workers/{worker}/open-session",
-            params={"day": day},
+            "/v1/devices/me/open-session",
+            params={"workerId": worker, "day": day},
             headers={"Authorization": f"Bearer {token}"},
         )
         assert r.status_code == 200
@@ -221,11 +241,14 @@ class TestOnePhonePerSession:
 
     def test_the_question_needs_a_paired_phone_and_a_real_day(self, token):
         assert (
-            client.get("/workers/w1/open-session", params={"day": "2027-03-02"}).status_code == 401
+            client.get(
+                "/v1/devices/me/open-session", params={"workerId": "w1", "day": "2027-03-02"}
+            ).status_code
+            == 401
         )
         r = client.get(
-            "/workers/w1/open-session",
-            params={"day": "yesterday"},
+            "/v1/devices/me/open-session",
+            params={"workerId": "w1", "day": "yesterday"},
             headers={"Authorization": f"Bearer {token}"},
         )
         assert r.status_code == 422

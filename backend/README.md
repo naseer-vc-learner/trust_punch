@@ -306,15 +306,17 @@ migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 
                      0006 org structure, projects/jobs, device sites,
                      0007 employees, agencies, account phone + forced password change,
                      0008 shift templates, assignments, weekly offs, holidays,
-                     0009 a phone bound to one person
+                     0009 a phone bound to one person,
+                     0010 consent records and sealed face templates,
+                     0011 punches know the roster person and site
 ```
 
 Another module may import only a module's `service.py` or `deps.py`;
 `tests/unit/test_architecture.py` fails the build otherwise.
 
-Every route is under `/v1`. The paths today's app uses (`/devices/pair`,
-`/punches/batch`, …) also work until the app moves to `/v1`, and are left
-out of the API description. `GET /v1/health/ready` answers 200 only when
+Every route is under `/v1` and only there: the first app's unversioned paths
+(`/devices/pair`, `/punches/batch`, `/workers/{id}/open-session`, …) were removed
+on Day 11 and answer 404. `GET /v1/health/ready` answers 200 only when
 the database is reachable and fully migrated; `GET /v1/meta/version` gives
 the oldest app version the server accepts (`TRUSTPUNCH_MIN_APP_VERSION`).
 
@@ -342,6 +344,31 @@ employee ids, locations or tokens.
 | `distance_mismatch` | The distance the phone reported isn't the real distance |
 | `site_moved` | A location turned up with coordinates other than first seen |
 | `out_of_order` | The day breaks in → (break) → out, e.g. checked in on two phones |
+| `other_phone` | A session continued on a different phone than it started on |
+| `unknown_employee` | The company's roster has no one with that employee code (or id) |
+| `inactive_employee` | The person has left or been deactivated |
+| `unknown_site` | The punch is at none of the company's sites (by id or by zone) |
+| `rooted_device` | The phone says it is rooted or jailbroken |
+| `mock_location` | The phone says the location was faked |
+| `low_match_margin` | The face was less than 0.10 ahead of the runner-up (gate phones) |
+
+Who and where come from the **company's roster** (the device's own company only):
+the punch's `employeeId` is matched to an employee code or id (ignoring case), and
+the place is the phone's site id if the company has that site, otherwise the nearest
+site zone the position falls in. What is found is stored on the punch (`person_id`,
+`place_id`). A phone **bound to one person** (`POST /v1/devices/{id}/bind`) speaks
+only for them: its punches are theirs whatever they name, and a punch naming
+another employee is refused (`wrong_person`); if the owner has no employee record,
+`no_employee_record`. These two refusals and `conflict` (the id already belongs to a
+different punch, possibly another company's) are the only ones; nothing else is
+ever refused. Unlike flags, a refused punch is not stored. The phone's own reports
+(`rooted`, `mockLocation`, `matchMargin`) are optional fields of a punch.
+
+`POST /v1/punches:batch` takes up to 500 punches, any age, in any order and any
+number of pieces: each is stored once (a resend is a "duplicate"), and each day is
+re-read whole after every batch, so a flag for a gap that a later piece filled in
+goes away. `GET /v1/devices/me/open-session?workerId=…&day=YYYY-MM-DD` says whether
+that worker is on the clock and on which phone.
 
 These are flags for a supervisor, not refusals: an honest punch is never
 lost because a phone's clock drifted. Automatic and corrected punches skip

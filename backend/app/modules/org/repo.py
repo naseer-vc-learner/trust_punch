@@ -158,3 +158,19 @@ def teams_at_site(conn: Connection, site_id: str) -> int:
     return conn.execute(
         sa.select(sa.func.count()).select_from(teams).where(teams.c.site_id == site_id)
     ).scalar_one()
+
+
+def places_with_zones(conn: Connection, tenant_id: str) -> list[RowMapping]:
+    """Every open site of the company with its zones (a site with none is absent)."""
+    query = (
+        sa.select(
+            geofences.c.site_id,
+            geofences.c.lat,
+            geofences.c.lng,
+            geofences.c.radius_m,
+        )
+        .select_from(geofences.join(sites, sites.c.id == geofences.c.site_id))
+        .where(sites.c.tenant_id == tenant_id, sites.c.archived_at.is_(None))
+        .order_by(geofences.c.site_id, geofences.c.id)
+    )
+    return list(conn.execute(query).mappings())

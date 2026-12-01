@@ -27,16 +27,27 @@ class TestVersionedRoutes:
         assert me.status_code == 200
         assert me.json()["name"] == "Gate"
 
-    def test_old_paths_still_work_for_todays_app(self):
-        token = _pair("/devices/pair")
-        for path in ("/devices/me", "/v1/devices/me"):
-            r = client.get(path, headers={"Authorization": f"Bearer {token}"})
-            assert r.status_code == 200, path
+    def test_the_first_apps_unversioned_paths_are_gone(self):
+        token = _pair()
+        auth = {"Authorization": f"Bearer {token}"}
+        body = {"sentAt": datetime.now(UTC).isoformat(), "punches": []}
+        assert client.get("/devices/me", headers=auth).status_code == 404
+        assert client.post("/devices/pair", json={"code": "000000"}).status_code == 404
+        assert client.post("/punches/batch", headers=auth, json=body).status_code == 404
+        assert client.get("/v1/punches/batch", headers=auth).status_code in (404, 405)
+        assert client.post("/v1/punches/batch", headers=auth, json=body).status_code == 404
+        assert (
+            client.get("/workers/w1/open-session?day=2026-01-01", headers=auth).status_code == 404
+        )
+        assert (
+            client.get("/v1/workers/w1/open-session?day=2026-01-01", headers=auth).status_code
+            == 404
+        )
 
     def test_upload_under_v1(self):
         token = _pair()
         r = client.post(
-            "/v1/punches/batch",
+            "/v1/punches:batch",
             headers={"Authorization": f"Bearer {token}"},
             json={"sentAt": datetime.now(UTC).isoformat(), "punches": []},
         )
@@ -47,8 +58,9 @@ class TestVersionedRoutes:
         schema = create_app().openapi()
         paths = set(schema["paths"])
         assert "/v1/devices/pair" in paths
-        assert "/v1/punches/batch" in paths
-        assert "/devices/pair" not in paths
+        assert "/v1/punches:batch" in paths
+        assert "/v1/devices/me/open-session" in paths
+        assert not {"/devices/pair", "/punches/batch", "/v1/punches/batch"} & paths
         assert all(p.startswith("/v1/") or p == "/health" for p in paths)
 
 
@@ -99,7 +111,7 @@ class TestErrors:
 
     def test_too_large_body_is_refused_before_reading(self):
         r = client.post(
-            "/v1/punches/batch",
+            "/v1/punches:batch",
             content=b"x",
             headers={"content-length": "999999999", "content-type": "application/json"},
         )
@@ -175,7 +187,7 @@ class TestWrongMethod:
             "distance": 0.0,
         }  # fmt: skip
         send = lambda extra: client.post(  # noqa: E731
-            "/v1/punches/batch",
+            "/v1/punches:batch",
             headers={"Authorization": f"Bearer {token}"},
             json={"sentAt": datetime.now(UTC).isoformat(), "punches": [punch | extra]},
         )
@@ -188,7 +200,7 @@ class TestWrongMethod:
         token = _pair()
         for field in ("distance", "lat", "offsetMinutes"):
             r = client.post(
-                "/v1/punches/batch",
+                "/v1/punches:batch",
                 headers={"Authorization": f"Bearer {token}"},
                 json={
                     "sentAt": datetime.now(UTC).isoformat(),
@@ -207,7 +219,7 @@ class TestWrongMethod:
     def test_a_number_is_not_a_moment_in_time(self):
         token = _pair()
         r = client.post(
-            "/v1/punches/batch",
+            "/v1/punches:batch",
             headers={"Authorization": f"Bearer {token}"},
             json={"sentAt": 0, "punches": []},
         )

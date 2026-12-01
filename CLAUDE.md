@@ -189,7 +189,7 @@ in the console; release builds collect nothing.
   `recordPunch` refuses too, so no screen can slip past. Automatic and
   corrected punches carry no `via` and never lock; a session left open on an
   earlier day doesn't either. Across phones (connected app): before a punch
-  the phone asks `GET /workers/{id}/open-session` (3 s) through
+  the phone asks `GET /v1/devices/me/open-session?workerId=…` (3 s) through
   `PunchGuards.checkedInElsewhere`; offline or unpaired it can't tell and
   lets the punch through, and the server flags `other_phone` on upload. A
   checkout not yet uploaded from phone A can still block phone B briefly.
