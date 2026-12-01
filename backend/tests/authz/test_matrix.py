@@ -214,6 +214,27 @@ class TestDayOneRoutesAreGated:
         ("PATCH", "/v1/users/{user_id}"): "users.update",
         ("POST", "/v1/users/{user_id}/disable"): "users.deactivate",
         ("POST", "/v1/users/{user_id}/enable"): "users.deactivate",
+        # Day 8
+        ("GET", "/v1/shifts"): "shifts.read",
+        ("POST", "/v1/shifts"): "shifts.manage",
+        ("GET", "/v1/shifts/{template_id}"): "shifts.read",
+        ("PATCH", "/v1/shifts/{template_id}"): "shifts.manage",
+        ("DELETE", "/v1/shifts/{template_id}"): "shifts.manage",
+        ("GET", "/v1/shift-assignments"): "shifts.read",
+        ("POST", "/v1/shift-assignments"): "shifts.assign",
+        ("POST", "/v1/shift-assignments:bulk"): "shifts.assign",
+        ("DELETE", "/v1/shift-assignments/{assignment_id}"): "shifts.assign",
+        ("POST", "/v1/shift-assignments/{assignment_id}/accept"): "shifts.respond",
+        ("POST", "/v1/shift-assignments/{assignment_id}/decline"): "shifts.respond",
+        ("GET", "/v1/employees/{employee_id}/schedule"): "shifts.read",
+        ("GET", "/v1/weekly-offs"): "shifts.read",
+        ("POST", "/v1/weekly-offs"): "shifts.manage",
+        ("PATCH", "/v1/weekly-offs/{rule_id}"): "shifts.manage",
+        ("DELETE", "/v1/weekly-offs/{rule_id}"): "shifts.manage",
+        ("GET", "/v1/holidays"): "shifts.read",
+        ("POST", "/v1/holidays"): "shifts.manage",
+        ("PATCH", "/v1/holidays/{holiday_id}"): "shifts.manage",
+        ("DELETE", "/v1/holidays/{holiday_id}"): "shifts.manage",
     }
 
     def test_each_route_needs_the_permission_it_should(self):
@@ -226,7 +247,7 @@ class TestDayOneRoutesAreGated:
         prefixes = (
             "/v1/tenant", "/v1/regions", "/v1/sites", "/v1/teams", "/v1/departments",
             "/v1/projects", "/v1/pair-codes", "/v1/employees", "/v1/agencies", "/v1/agency-documents",
-            "/v1/users",
+            "/v1/users", "/v1/shifts", "/v1/shift-assignments", "/v1/weekly-offs", "/v1/holidays",
         )  # fmt: skip
         for r in route_access(create_app()):
             if r.path.startswith(prefixes) or r.path.startswith("/v1/devices/{"):

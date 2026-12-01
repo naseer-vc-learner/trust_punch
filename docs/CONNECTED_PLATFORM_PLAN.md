@@ -490,11 +490,11 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | POST | `/v1/corrections/{id}/withdraw` | Requester withdraws while pending | O | D-14 |
 | GET | `/v1/overtime` | Days with overtime waiting | `overtime.approve` | D-14 |
 | POST | `/v1/overtime/{dayId}/approve` · `/reject` | Approve minutes (≤ that day's overtime) | `overtime.approve` | D-14 |
-| CRUD | `/v1/shifts` | Shift templates (start, end, grace, break rule, days) | `shifts.manage` | D-8 |
-| POST | `/v1/shift-assignments:bulk` | Assign many people × days | `shifts.assign` | D-8 |
-| GET | `/v1/shift-assignments` | Schedule by person / site / range | `shifts.read` | D-8 |
-| POST | `/v1/shift-assignments/{id}/accept` · `/decline` | Staff response | `shifts.respond` | D-8 |
-| CRUD | `/v1/weekly-offs` · `/v1/holidays` | Weekly-off rules, holiday calendar per site | `shifts.manage` | D-8 |
+| CRUD | `/v1/shifts` | Shift templates (start, duration, grace, break, weekdays) | `shifts.manage` | Built → D-8 |
+| POST | `/v1/shift-assignments:bulk` | Assign many people × days | `shifts.assign` | Built → D-8 |
+| GET | `/v1/shift-assignments` | Schedule by person / site / range (+ `GET /v1/employees/{id}/schedule`) | `shifts.read` | Built → D-8 |
+| POST | `/v1/shift-assignments/{id}/accept` · `/decline` | Staff response | `shifts.respond` | Built → D-8 |
+| CRUD | `/v1/weekly-offs` · `/v1/holidays` | Weekly-off rules (company, site, team), holiday calendar (company, site) | `shifts.manage` | Built → D-8 |
 | CRUD | `/v1/rotations` | Rotating shift patterns | `shifts.manage` | V1 |
 | CRUD | `/v1/leave-types` | Types (paid, unpaid, half day, hourly, sandwich rule, carry forward) | `leave.configure` | D-15 |
 | CRUD | `/v1/leave-allotments` | Yearly allotment per type / employee group | `leave.configure` | D-15 |
@@ -1475,32 +1475,81 @@ gh pr merge --squash --delete-branch
 git switch main && git pull --ff-only
 ```
 
-Then start Day 8 only after it says MERGED: `git switch -c day-08-shifts`.
+Then start Day 8 only after it says MERGED.
 
 ---
 
 ### Day 8 — Shifts, assignments, weekly offs, holidays
 
-**Build**
-- **Shift templates:** start, end, grace, break rule, days of the week. Overnight shifts are allowed on the server (stored as start + duration); the app still refuses them until V1.
-- **Assignments:** bulk assignment (one transaction, up to 5,000 rows); staff accept/decline; schedule queries.
-- **Weekly offs and holidays:** weekly-off rules per site or employee group; a holiday calendar per site.
+**Built** (written and verified; you run the commands below):
+- **Shift templates** (`app/modules/shifts/`): `/v1/shifts`. A shift starts at a time of day and lasts 30 minutes to 24 hours, so a **night shift is just a long one** (22:00 + 8 h ends 06:00 next morning, shown as `overnight`). Grace 0–120 min, break 0–240 min, and the weekdays it normally runs (ISO 1 = Monday). A template belongs to one site or to the whole company.
+  - Archived, never deleted. **Once anyone is rostered, its times, grace and break are fixed** (history can't shift under people); name and days can still change.
+- **Rostering** (`/v1/shift-assignments`): one person on one shift on one day at a site. Refused: a day in the past, an inactive person, an archived shift or site, a shift that belongs to another site, the same shift twice, and **any overlap, including a night shift running into the next morning**. Removing a shift that has already started is refused: it is record.
+  - **Bulk** (`POST /v1/shift-assignments:bulk`): many people × a range, one transaction, at most 5,000 person-days and 93 days. Only on the shift's weekdays; **skips weekly offs, holidays, people already on it and overlaps, and says how many of each**. One audit event, not thousands. `includeOffDays` rosters people on weekly offs and holidays anyway.
+  - **Answering:** the person accepts or declines (with a reason) until the shift starts; changing their mind is allowed; only they can answer their own shift.
+- **Weekly offs and holidays** (`/v1/weekly-offs`, `/v1/holidays`): a weekly-off rule is for the company, a site or a team, from a day to a day (or open-ended); a holiday is for the company or a site, one per day per place.
+- **Schedule** (`GET /v1/employees/{id}/schedule?from=&to=`): for each day the shifts, whether it is a weekly off, and any holiday (company-wide or at their home site), up to 93 days.
+- **Who may do what:**
+  - Reading follows `shifts.read`: a site admin sees their site's shifts and rosters, a team manager their team's people, a person their own days.
+  - Making templates, weekly offs and holidays needs `shifts.manage` at that site; company-wide ones need a company-wide role.
+  - Rostering needs `shifts.assign` over **both** the site worked at and the person, so a site admin can't roster someone from another site (a company or region role does that).
+  - Out of reach looks like "not found" (or "no such site" when naming one).
+- **Housekeeping:** a team that a weekly-off rule names can't be deleted; "today" for all the past/started checks is the site's own date (its time zone).
+- **Database (migration 0008):** `shift_templates`, `shift_assignments`, `weekly_offs`, `holidays`. Nothing existing changes.
+- **Tests:** 1545 (81 new): templates and rostering and answering 43, bulk/listing/schedule/weekly offs/holidays 36, migration 2, plus the route-gating list. I also broke the code on purpose in 17 ways (overlaps allowed, a night shift ending at its start, times changing under people, rostering in the past, inactive people rostered, a shift fitting any site, bulk ignoring weekly offs, bulk ignoring holidays, no size limit, removing past shifts, answering a started shift, ignoring a rule's dates, a team rule hitting everyone, another site's holiday applying, anyone answering any shift, rostering needing only the site, everyone seeing every shift) and every one is caught.
+- **Checked end to end:** the phone's real-server test passes; the OpenAPI copy and both lock files match what CI regenerates (no new packages).
+
+**Honest limits**
+- **Supervisor ("F*") nuance not built:** a supervisor rosters their team like a team manager does, rather than only "moving crew between slots of their own shift". They still can't create shifts.
+- **A leaver's future shifts stay** until someone removes them (deactivating a person doesn't clear their roster); nobody inactive can be rostered.
+- **Weekly offs and holidays follow the person's home site,** not the site of one particular shift.
+- **Editing or deleting a weekly-off rule or holiday changes how past days read** (there is no history of rules yet; the policy engine on Day 12 will freeze what it needs).
+- **No notifications** when someone is rostered (Day 20), and no rotating patterns, half days or swaps (V1). Overnight shifts exist on the server; the phone app still refuses them.
+- **Company-wide template names** are checked in code, not by the database, so two simultaneous requests could both pass.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-08-scheduling
-cd backend && .venv/bin/alembic revision --autogenerate -m "0008 scheduling" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
+cd ~/Developer/work/trust_punch
+git branch --show-current                                      # expect: day-08-scheduling (already created here)
+cd backend
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1545 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day08 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0008 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
 ```
 
-**Conclusion:** schedules exist on the server and can be assigned in bulk and answered by staff.
+**Conclusion:**
+- Schedules exist on the server: shifts (night ones included), rosters made one by one or in bulk, weekly offs and holidays.
+- People answer their own shifts; managers see only their own part.
+- Overlaps, past days and hand-overs between sites are refused.
 
 ```bash
-git add backend/app/modules/shifts backend/migrations/versions backend/tests docs/openapi.json
-git commit -m "feat(scheduling): shift templates, bulk assignment, accept/decline, weekly offs and holidays"
-git push -u origin day-08-scheduling && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git add backend/app backend/migrations backend/tests backend/README.md docs/openapi.json \
+        docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
+git commit -m "feat(scheduling): shift templates incl. overnight, rostering one or in bulk with overlap checks, accept/decline, weekly offs, holidays, schedule view" \
+           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git push -u origin day-08-scheduling
+gh pr create --fill --base main
+gh pr checks --watch
 ```
+
+**Then, only when every required check shows pass** (the backend job and "Phone code against a real server" are the slow ones):
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Start Day 9 only after it says MERGED.
+
+---
 
 ### Day 9 — Connected app: sign-in, session, roster sync, role-adaptive home
 

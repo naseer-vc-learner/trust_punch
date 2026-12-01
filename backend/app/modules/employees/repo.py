@@ -141,3 +141,30 @@ def assignments_of(conn: Connection, employee_id: str) -> list[RowMapping]:
 
 def get_assignment(conn: Connection, assignment_id: str) -> RowMapping | None:
     return crud.get(conn, assignments, assignment_id)
+
+
+def ids_in_teams(conn: Connection, tenant_id: str, team_ids: Collection[str]) -> list[str]:
+    if not team_ids:
+        return []
+    return [
+        r[0]
+        for r in conn.execute(
+            sa.select(employees.c.id).where(
+                employees.c.tenant_id == tenant_id, employees.c.team_id.in_(list(team_ids))
+            )
+        )
+    ]
+
+
+def ids_among(
+    conn: Connection, tenant_id: str, employee_ids: Collection[str]
+) -> dict[str, RowMapping]:
+    """The given employees that exist in this company, by id."""
+    if not employee_ids:
+        return {}
+    rows = conn.execute(
+        sa.select(employees).where(
+            employees.c.tenant_id == tenant_id, employees.c.id.in_(list(employee_ids))
+        )
+    ).mappings()
+    return {r["id"]: r for r in rows}
