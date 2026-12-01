@@ -27,6 +27,7 @@ from app.core.schemas import Code, Latitude, Line, Longitude, Name, Page, Strict
 from app.modules.employees import service as employees
 from app.modules.roles import service as roles
 from app.modules.roles.deps import NOT_FOUND, Access, require
+from app.modules.shifts import service as shifts
 from app.rbac.policy import Resource
 
 from . import service
@@ -218,6 +219,8 @@ def _guard_unused(conn: Conn, scope_type: str, scope_id: str) -> None:
         raise Conflict(f"Roles are still granted at this {scope_type}; remove them first")
     if scope_type in ("team", "department") and employees.in_use(conn, scope_type, scope_id):
         raise Conflict(f"People still belong to this {scope_type}; move them first")
+    if shifts.in_use(conn, scope_type, scope_id):
+        raise Conflict(f"Weekly-off rules still name this {scope_type}; remove them first")
 
 
 def _site_for(access: Access, conn: Conn, site_id: str, *, read: bool = False) -> RowMapping:

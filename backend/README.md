@@ -215,6 +215,24 @@ account is switched off at once. Reactivating a person does **not** switch the
 account back on; use `POST /v1/users/{id}/enable`. Nobody can deactivate or
 disable themselves, or the last Admin L1.
 
+## Scheduling
+
+- `/v1/shifts`: shift templates (start time + duration, so a night shift is a
+  long one; grace, break, weekdays). A site's own, or company-wide. Once anyone
+  is rostered on one its times can't change; make a new one.
+- `/v1/shift-assignments`: put a person on a shift for a day at a site (list,
+  assign one, remove) and `POST /v1/shift-assignments:bulk` for many people over
+  a range (at most 5,000 person-days; skips weekly offs, holidays, people already
+  on it and overlaps, and tells you how many of each). The person answers with
+  `POST .../{id}/accept` or `/decline` until the shift starts.
+- `GET /v1/employees/{id}/schedule?from=&to=`: each day's shifts, weekly off and
+  holiday (up to 93 days).
+- `/v1/weekly-offs` (company, site or team) and `/v1/holidays` (company or site).
+
+Nothing is rostered in the past, overlapping shifts are refused (a night shift
+counts into the next morning), and "today" is the site's own date. Rostering
+needs the right over both the site and the person.
+
 ## The audit log
 
 Every sign-in, failure, sign-out, password change, two-factor change, account
@@ -251,7 +269,8 @@ app/modules/<name>/  router.py (HTTP) → service.py (rules) → repo.py (SQL)
 migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 users + sessions,
                      0004 roles, 0005 two-factor + audit log,
                      0006 org structure, projects/jobs, device sites,
-                     0007 employees, agencies, account phone + forced password change
+                     0007 employees, agencies, account phone + forced password change,
+                     0008 shift templates, assignments, weekly offs, holidays
 ```
 
 Another module may import only a module's `service.py` or `deps.py`;

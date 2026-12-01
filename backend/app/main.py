@@ -33,6 +33,7 @@ from app.modules.jobs.router import router as jobs_router
 from app.modules.mfa.router import router as mfa_router
 from app.modules.org.router import router as org_router
 from app.modules.roles.router import router as roles_router
+from app.modules.shifts.router import router as shifts_router
 from app.modules.tenancy.router import router as tenancy_router
 from app.modules.users.router import router as users_router
 
@@ -76,6 +77,7 @@ def create_app() -> FastAPI:
     app.include_router(agencies_router, prefix=V1)
     app.include_router(employees_router, prefix=V1)
     app.include_router(users_router, prefix=V1)
+    app.include_router(shifts_router, prefix=V1)
     for router in _LEGACY_ROUTERS:
         app.include_router(router, prefix=V1)
         app.include_router(router, include_in_schema=False)

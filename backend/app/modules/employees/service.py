@@ -135,6 +135,16 @@ def list_employees(
     return svc.page(rows, limit)
 
 
+def ids_in_teams(conn: Connection, tenant_id: str, team_ids: frozenset[str]) -> list[str]:
+    """Everyone who belongs to any of these teams."""
+    return repo.ids_in_teams(conn, tenant_id, team_ids)
+
+
+def get_many(conn: Connection, tenant_id: str, employee_ids: list[str]) -> dict[str, RowMapping]:
+    """The given employees that exist in this company, by id (others are left out)."""
+    return repo.ids_among(conn, tenant_id, employee_ids)
+
+
 def headcounts(conn: Connection, agency_ids: list[str]) -> dict[str, int]:
     """Active contractors per agency."""
     return repo.active_contractors(conn, agency_ids)
