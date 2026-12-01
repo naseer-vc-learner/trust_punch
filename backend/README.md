@@ -244,9 +244,10 @@ send it back as `If-None-Match` and an unchanged roster is `304 Not Modified`.
 `POST /v1/devices/{id}/bind` (`{"userId": ...}`) and `/unbind` make a phone one
 person's own phone (one person per phone; the devices list shows `boundUserId`).
 
-To try the phone app against a throwaway company, `scripts/seed_e2e.py` (on a
-fresh, empty database; it refuses any database that has accounts) makes a site, a
-shift, a project and one staff account and prints the sign-in.
+To try the phone app against a throwaway company, `scripts/seed_e2e.py` makes a
+site, a shift, a project and one staff account `e2e.staff`. You give it the
+password in `TRUSTPUNCH_TEST_PASSWORD`; it never prints it. It refuses a database
+that already has accounts (use a fresh, empty file) or the normal one.
 
 ## The audit log
 

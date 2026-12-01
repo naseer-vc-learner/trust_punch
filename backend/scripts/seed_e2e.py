@@ -1,19 +1,19 @@
 """Fills a THROWAWAY database with a small company for the phone's end-to-end
-test, and prints the sign-in to use.
+test.
 
-    TRUSTPUNCH_DB=/tmp/tp-e2e.db python scripts/seed_e2e.py
+    TRUSTPUNCH_DB=/tmp/tp-e2e.db TRUSTPUNCH_TEST_PASSWORD='<a password you choose>' \
+        python scripts/seed_e2e.py
 
 Makes: a site with a zone, a shift, a project and a job, one employee (Asha) on
-all of them with a shift today and tomorrow, and her staff account. Prints
-TRUSTPUNCH_TEST_USER=... and TRUSTPUNCH_TEST_PASSWORD=... (a fresh random
-password each run).
+all of them with a shift today and tomorrow, and her staff account `e2e.staff`
+with the password you give. The password is **only read from the environment**
+and never printed or written anywhere; the script prints just the user name.
 
 It refuses to run on the server's normal database, or on any database that
-already has accounts (a throwaway one is empty): it creates an account whose
-password is printed in a log.
+already has accounts (a throwaway one is empty), or without a password.
 """
 
-import secrets
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -50,7 +50,19 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    password = secrets.token_urlsafe(18)
+    password = os.environ.get("TRUSTPUNCH_TEST_PASSWORD", "")
+    if not password:
+        print(
+            "Refusing: set TRUSTPUNCH_TEST_PASSWORD to the password for the test account "
+            "(it is never printed).",
+            file=sys.stderr,
+        )
+        return 1
+    problems = users.password_problems(password, USERNAME)
+    if problems:
+        # Checked before anything is made, so a refusal leaves the database empty.
+        print("Refusing: choose a stronger password: " + "; ".join(problems), file=sys.stderr)
+        return 1
     tenant = DEFAULT_TENANT_ID
     with engine().connect() as conn:
         site = org.create_site(
@@ -92,7 +104,6 @@ def main() -> int:
                 day=(today + timedelta(days=offset)).isoformat(),
             )  # fmt: skip
     print(f"TRUSTPUNCH_TEST_USER={USERNAME}")
-    print(f"TRUSTPUNCH_TEST_PASSWORD={password}")
     return 0
 
 

@@ -1570,8 +1570,8 @@ Start Day 9 only after it says MERGED.
   - **Staff:** today's shift (accept / decline with an optional reason), weekly off and holiday chips, what is coming up (night shifts say "next day"), the projects they work on, and a Punch button into the existing punching screens; Profile tab with their phone number (the one thing they may edit) and Sign out.
   - **Supervisor / Manager / Admin:** a placeholder home showing the roster (places, people) and the way into punching; their real tools arrive on later days. No role yet: "No access yet".
 - **Before the home:** a password someone else chose must be changed first; a role that must use two-factor but hasn't set it up is told so; an app older than the server's `minAppVersion` is stopped with "Update needed".
-- **Tests:** backend 1576 (31 new); Flutter 268 (90 new: session 16, roster and sync 18, roles and version 8, screens 33, the HTTP calls 15) plus two real-server tests. I also broke the code on purpose in 19 ways (server: inactive people in the roster, an ETag that moves with the clock, a matching ETag never giving 304, a window too long, a person getting no place or calendars of their own, a phone rebound over someone, binding ignoring the phone's reach; phone: two overlapping renewals, sign-out keeping the tokens, offline renewal signing out, an expired session restored, no retry after renewal, someone else's roster shown, another site's holiday or weekly off, the lowest role getting the home, a backwards version check, the forced password change skipped) and every one is caught.
-- **End to end:** `real_server_test` now also signs in against a real server, downloads the roster, checks the ETag, accepts a shift, changes the phone number, shows that a reused refresh token ends the session, and signs out. `backend/scripts/seed_e2e.py` makes the throwaway company it needs and **refuses any database that already has accounts**; CI runs it.
+- **Tests:** backend 1584 (39 new); Flutter 268 (90 new: session 16, roster and sync 18, roles and version 8, screens 33, the HTTP calls 15) plus two real-server tests. I also broke the code on purpose in 19 ways (server: inactive people in the roster, an ETag that moves with the clock, a matching ETag never giving 304, a window too long, a person getting no place or calendars of their own, a phone rebound over someone, binding ignoring the phone's reach; phone: two overlapping renewals, sign-out keeping the tokens, offline renewal signing out, an expired session restored, no retry after renewal, someone else's roster shown, another site's holiday or weekly off, the lowest role getting the home, a backwards version check, the forced password change skipped) and every one is caught.
+- **End to end:** `real_server_test` now also signs in against a real server, downloads the roster, checks the ETag, accepts a shift, changes the phone number, shows that a reused refresh token ends the session, and signs out. `backend/scripts/seed_e2e.py` makes the throwaway company it needs. It **takes the test password from the environment and never prints it** (an earlier version printed it, which CodeQL rightly flagged), and **refuses any database that already has accounts**; CI runs it with a masked random password.
 
 **Honest limits**
 - **Not tried on the iPhone by me.** Everything above is tested with widget tests, a loopback server and a real server, but the first run on the phone is yours (commands below).
@@ -1591,7 +1591,7 @@ flutter pub get                                                # no new packages
 bash tool/check_demo_isolation.sh && dart analyze lib test && flutter test    # expect: 268 passed, 2 skipped
 cd backend
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
-.venv/bin/pytest -q                                            # expect: 1576 passed
+.venv/bin/pytest -q                                            # expect: 1584 passed
 cp data/trustpunch.db data/trustpunch.db.bak-day09 2>/dev/null || true
 .venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0009 (head)
 .venv/bin/python -m app.cli audit-verify
@@ -1605,7 +1605,8 @@ cd ..
 cd ~/Developer/work/trust_punch/backend
 export TRUSTPUNCH_DB=/tmp/tp-phone.db
 rm -f /tmp/tp-phone.db*                      # the seed script needs an empty database
-.venv/bin/python scripts/seed_e2e.py         # prints a user name and a password: note them
+export TRUSTPUNCH_TEST_PASSWORD='choose-a-password-12+-chars'   # yours to pick; the script never prints it
+.venv/bin/python scripts/seed_e2e.py         # makes the company and the account e2e.staff
 scripts/run-dev.sh                           # leave this running (second terminal)
 # first terminal:
 cd ~/Developer/work/trust_punch
@@ -1615,7 +1616,7 @@ flutter run -d 00008101-00042D461105001E --flavor connected -t lib/main_connecte
   --dart-define=API_DEV_CA=$(base64 -i backend/certs/dev-ca.pem)
 ```
 
-Sign in with the printed user and password. You should see "Hi Asha", today's shift waiting for you, tomorrow's below it, the project "E2E Tower", and a Punch button that opens the old punching screens. Try accept and decline, turn the server off and pull down (the offline note appears), then sign out. Then check the demo still runs: `flutter run -d 00008101-00042D461105001E --flavor demo -t lib/main.dart`.
+Sign in as `e2e.staff` with the password you chose. You should see "Hi Asha", today's shift waiting for you, tomorrow's below it, the project "E2E Tower", and a Punch button that opens the old punching screens. Try accept and decline, turn the server off and pull down (the offline note appears), then sign out. Then check the demo still runs: `flutter run -d 00008101-00042D461105001E --flavor demo -t lib/main.dart`.
 
 **Conclusion:**
 - The connected app signs people in safely, keeps the session, and shows the home for their role.
