@@ -8,7 +8,7 @@
 # in) at an exact version with its SHA-256 hashes. Install it only with
 # `pip install --require-hashes`.
 fastapi==0.165.0
-uvicorn==0.54.0
+uvicorn==0.55.0
 # Database migrations (Alembic runs on SQLAlchemy; the server moves to it module by module).
 sqlalchemy==2.1.9
 alembic==1.20.1
