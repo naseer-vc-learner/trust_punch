@@ -29,7 +29,7 @@ from datetime import date, datetime, timedelta
 
 from app.core.actor import OPERATOR
 from app.core.config import DEFAULT_TENANT_ID
-from app.core.db import connect, engine, migrate
+from app.core.db import engine, migrate
 from app.core.domain import Invalid, NotFound
 from app.modules.attendance import service as attendance
 from app.modules.audit import service as audit
@@ -263,10 +263,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "audit-head":
         return _audit_head()
 
-    conn = connect()
-    try:
-        if args.command == "report":
-            rows = attendance.report_day(conn, args.day)
+    if args.command == "report":
+        with engine().connect() as conn:
+            rows = attendance.report_day(conn, DEFAULT_TENANT_ID, args.day)
             if not rows:
                 print(f"No punches for {args.day}.")
             for r in rows:
@@ -287,8 +286,6 @@ def main(argv: list[str] | None = None) -> int:
                     f"{r['worker_name']:<20} {r['employee_id']:<8} {r['type']:<10}"
                     f" {local:%H:%M}  {r['site_name']:<20} {' '.join(notes)}"
                 )
-    finally:
-        conn.close()
     return 0
 
 

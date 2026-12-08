@@ -168,3 +168,17 @@ def ids_among(
         )
     ).mappings()
     return {r["id"]: r for r in rows}
+
+
+def find_by_code_or_id(conn: Connection, tenant_id: str, ref: str) -> RowMapping | None:
+    """The company's person whose id, or code (ignoring case), is [ref]."""
+    return (
+        conn.execute(
+            sa.select(employees).where(
+                employees.c.tenant_id == tenant_id,
+                sa.or_(employees.c.id == ref, sa.func.lower(employees.c.code) == ref.lower()),
+            )
+        )
+        .mappings()
+        .first()
+    )

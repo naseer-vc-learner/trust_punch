@@ -274,7 +274,7 @@ class ServerApi {
   }) async {
     final (status, json) = await _request(
       'POST',
-      '/devices/pair',
+      '/v1/devices/pair',
       body: {'code': code, 'deviceName': deviceName, 'platform': platform},
     );
     if (status != 200) _fail(status, json);
@@ -295,9 +295,9 @@ class ServerApi {
         '${day.day.toString().padLeft(2, '0')}';
     final (status, json) = await _request(
       'GET',
-      '/workers/${Uri.encodeComponent(workerId)}/open-session',
+      '/v1/devices/me/open-session',
       token: token,
-      query: {'day': date},
+      query: {'workerId': workerId, 'day': date},
       timeout: const Duration(seconds: 3),
     );
     if (status != 200) _fail(status, json);
@@ -316,7 +316,7 @@ class ServerApi {
   }) async {
     final (status, json) = await _request(
       'POST',
-      '/punches/batch',
+      '/v1/punches:batch',
       token: token,
       body: {
         'sentAt': (sentAt ?? DateTime.now()).toUtc().toIso8601String(),

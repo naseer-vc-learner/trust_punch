@@ -42,7 +42,8 @@ void main() {
       );
       const asha = Worker(
         id: 'e2e-w1',
-        employeeId: 'E1',
+        // The person the seed script put on the company's roster.
+        employeeId: 'E2E-E1',
         name: 'Asha',
         embeddings: [],
         projectId: 'p1',
@@ -88,11 +89,17 @@ void main() {
 
       expect(sync.problem, isNull);
       expect(sync.waiting, 0);
-      final out = store.punchesFor(asha.id, day).last;
+      final both = store.punchesFor(asha.id, day);
       expect(
-        sync.flags[out.id],
-        containsAll(['far_from_site', 'distance_mismatch']),
+        sync.flags[both.first.id],
+        isNull,
+        reason: 'a known person at the company\'s gate: nothing to flag',
       );
+      expect(
+        sync.flags[both.last.id],
+        containsAll(['far_from_site', 'distance_mismatch', 'unknown_site']),
+      );
+      expect(sync.flags[both.last.id], isNot(contains('unknown_employee')));
 
       // Resend everything: the server answers "already have it".
       final again = await sync.api.uploadPunches((await sync.tokens.read())!, [

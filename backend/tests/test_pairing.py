@@ -13,7 +13,7 @@ def _code() -> str:
 
 def _pair(code: str, name: str = "Gate phone"):
     return client.post(
-        "/devices/pair",
+        "/v1/devices/pair",
         json={"code": code, "deviceName": name, "platform": "ios"},
     )
 
@@ -25,7 +25,7 @@ def test_a_valid_code_pairs_once():
     body = first.json()
     assert body["deviceId"] and len(body["token"]) >= 40
 
-    me = client.get("/devices/me", headers={"Authorization": f"Bearer {body['token']}"})
+    me = client.get("/v1/devices/me", headers={"Authorization": f"Bearer {body['token']}"})
     assert me.status_code == 200
     assert me.json()["name"] == "Gate phone"
 
@@ -66,13 +66,13 @@ def test_one_address_is_slowed_down():
 def test_bad_input_is_refused():
     assert (
         client.post(
-            "/devices/pair", json={"code": "12ab56", "deviceName": "x", "platform": "ios"}
+            "/v1/devices/pair", json={"code": "12ab56", "deviceName": "x", "platform": "ios"}
         ).status_code
         == 422
     )
     assert (
         client.post(
-            "/devices/pair",
+            "/v1/devices/pair",
             json={"code": "123456", "deviceName": "x", "platform": "ios", "admin": True},
         ).status_code
         == 422
@@ -80,11 +80,11 @@ def test_bad_input_is_refused():
 
 
 def test_without_a_token_nothing_is_reachable():
-    assert client.get("/devices/me").status_code == 401
-    assert client.get("/devices/me", headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.get("/v1/devices/me").status_code == 401
+    assert client.get("/v1/devices/me", headers={"Authorization": "Bearer nope"}).status_code == 401
     assert (
         client.post(
-            "/punches/batch", json={"sentAt": "2027-03-02T07:00:00Z", "punches": []}
+            "/v1/punches:batch", json={"sentAt": "2027-03-02T07:00:00Z", "punches": []}
         ).status_code
         == 401
     )
@@ -98,5 +98,5 @@ def test_a_blocked_phone_is_refused():
     device_id = conn.execute("SELECT id FROM devices").fetchone()[0]
     conn.close()
     assert cli(["block", device_id]) == 0
-    r = client.get("/devices/me", headers={"Authorization": f"Bearer {token}"})
+    r = client.get("/v1/devices/me", headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 403

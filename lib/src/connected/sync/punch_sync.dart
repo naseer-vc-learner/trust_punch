@@ -24,7 +24,10 @@ class PunchSync extends ChangeNotifier {
     required this.tokens,
     this.every = const Duration(minutes: 1),
     this.batchSize = 200,
-  });
+    this.retryFrom = const Duration(seconds: 30),
+    this.retryUpTo = const Duration(minutes: 30),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
 
   final AttendanceStore store;
   final ServerApi api;
@@ -33,6 +36,27 @@ class PunchSync extends ChangeNotifier {
   /// How often to try again while there is something to send.
   final Duration every;
   final int batchSize;
+
+  /// After a failed attempt the next automatic one waits this long, doubling
+  /// with each failure in a row, up to [retryUpTo]. "Send now" ignores it.
+  final Duration retryFrom;
+  final Duration retryUpTo;
+  final DateTime Function() _clock;
+
+  int _failures = 0;
+  DateTime? _retryAt;
+
+  /// Failed attempts in a row, and when the next automatic one is due.
+  int get failuresInARow => _failures;
+  DateTime? get retryAt => _retryAt;
+
+  /// How long to wait after [failures] failed attempts in a row.
+  Duration backoffAfter(int failures) {
+    if (failures <= 0) return Duration.zero;
+    final shift = (failures - 1).clamp(0, 30);
+    final wait = retryFrom * (1 << shift);
+    return wait > retryUpTo ? retryUpTo : wait;
+  }
 
   String? _token;
   Timer? _timer;
@@ -66,7 +90,7 @@ class PunchSync extends ChangeNotifier {
   Future<void> start() async {
     _token = await tokens.read();
     store.addListener(_onStoreChanged);
-    _timer = Timer.periodic(every, (_) => unawaited(syncNow()));
+    _timer = Timer.periodic(every, (_) => unawaited(_auto()));
     unawaited(checkHealth());
     unawaited(syncNow());
   }
@@ -89,7 +113,7 @@ class PunchSync extends ChangeNotifier {
   /// A new punch: send it shortly (a gate queue punches in bursts).
   void _onStoreChanged() {
     _soon?.cancel();
-    _soon = Timer(const Duration(seconds: 2), () => unawaited(syncNow()));
+    _soon = Timer(const Duration(seconds: 2), () => unawaited(_auto()));
     notifyListeners();
   }
 
@@ -123,6 +147,17 @@ class PunchSync extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// A try the phone makes on its own (timer, a new punch): not while waiting
+  /// out a back-off, so a long outage costs a few tries, not one a minute.
+  @visibleForTesting
+  Future<void> autoTry() => _auto();
+
+  Future<void> _auto() async {
+    final due = _retryAt;
+    if (due != null && _clock().isBefore(due)) return;
+    await syncNow();
+  }
+
   /// Sends everything waiting, a batch at a time, until done or stopped.
   /// Called while an upload runs, it waits for that one and then runs once
   /// more, so a punch made meanwhile is not left behind.
@@ -149,6 +184,15 @@ class PunchSync extends ChangeNotifier {
         await _sendWaiting();
       } while (_again && !_disposed && problem == null);
     } finally {
+      final failed =
+          problem != null && problem!.problem != ServerProblem.notPaired;
+      if (failed) {
+        _failures++;
+        _retryAt = _clock().add(backoffAfter(_failures));
+      } else {
+        _failures = 0;
+        _retryAt = null;
+      }
       lastOutcome = SyncOutcome(
         at: DateTime.now(),
         paired: paired,
@@ -156,6 +200,7 @@ class PunchSync extends ChangeNotifier {
         keptOnPhone: _keptInRun,
         problem: problem,
         stillWaiting: waiting,
+        retryIn: failed ? backoffAfter(_failures) : null,
       );
       _running = null;
       notifyListeners();
@@ -275,6 +320,7 @@ class SyncOutcome {
     required this.keptOnPhone,
     required this.stillWaiting,
     this.problem,
+    this.retryIn,
   });
 
   final DateTime at;
@@ -288,10 +334,19 @@ class SyncOutcome {
   final int stillWaiting;
   final ServerException? problem;
 
+  /// When the attempt failed: how long until the phone tries again by itself.
+  final Duration? retryIn;
+
   String get summary {
     final p = problem;
     if (!paired) return 'Not paired: nothing sent';
-    if (p != null) return 'Not sent: ${p.message} ($stillWaiting waiting)';
+    if (p != null) {
+      final again = retryIn;
+      final next = again == null
+          ? ''
+          : ' · trying again in ${again.inMinutes >= 1 ? '${again.inMinutes} min' : '${again.inSeconds} s'}';
+      return 'Not sent: ${p.message} ($stillWaiting waiting)$next';
+    }
     final parts = [
       if (sent > 0) 'Sent $sent punch${sent == 1 ? '' : 'es'}',
       if (keptOnPhone > 0) '$keptOnPhone demo kept on phone',
