@@ -32,6 +32,12 @@ class PunchIn(Strict):
     replaces: UUID | None = None
     # How the worker made it; absent for automatic and corrected punches.
     via: Literal["ownPhone", "gate"] | None = None
+    # What the phone says about itself, when it knows (all optional; older apps
+    # send none of them): a rooted or jailbroken device, a faked location, and how
+    # far the best face match was ahead of the runner-up (gate phones only).
+    rooted: StrictBool = False
+    mockLocation: StrictBool = False
+    matchMargin: float | None = Field(default=None, ge=0, le=2)
 
 
 class PunchBatch(Strict):

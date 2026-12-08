@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 from app.core.access import route_access
 from app.core.actor import OPERATOR
+from app.core.config import DEFAULT_TENANT_ID as T1
 from app.core.db import engine
 from app.main import create_app
 from app.modules.agencies import service as agencies
@@ -266,9 +267,6 @@ def sweep(i: dict[str, str]) -> list[tuple[str, str, dict | None]]:
 # id has no meaning there (it is looked up among their own sessions).
 EXEMPT = {
     ("DELETE", "/v1/me/sessions/{session_id}"),
-    # A phone's own-token route from before there were companies: see the
-    # expected-to-fail test at the end, and Day 11.
-    ("GET", "/v1/workers/{worker_id}/open-session"),
 }
 
 
@@ -446,21 +444,124 @@ def test_the_privacy_service_itself_refuses_another_companys_consent(theirs):
             )  # fmt: skip
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known gap, retired on Day 11: the first phone-upload routes (/punches/batch, "
-        "/workers/{id}/open-session) know nothing of companies. Harmless while there is "
-        "one company; with two, a phone of one could ask about the other's worker ids. "
-        "This test turns into a failure the day it is fixed, so it can't be forgotten."
-    ),
-)
-def test_the_legacy_punch_routes_are_not_company_aware(theirs):
+def _day_of(when) -> str:
+    return when.astimezone(timezone(timedelta(hours=4))).date().isoformat()
+
+
+def test_a_phone_of_another_company_sees_none_of_this_companys_punches(theirs):
     from tests.test_punches import _punch, _send, _today, _token
 
     when = _today(7)
-    assert _send(_token(), [_punch("checkIn", when, workerId="shared-id")]).status_code == 200
-    day = when.astimezone(timezone(timedelta(hours=4))).date().isoformat()
+    mine = _punch("checkIn", when, workerId="shared-id")
+    assert _send(_token(), [mine]).status_code == 200
     other = {"Authorization": f"Bearer {theirs['device_token']}"}
-    answer = client.get(f"/workers/shared-id/open-session?day={day}", headers=other).json()
-    assert answer["open"] is False, "another company's phone saw this company's worker on the clock"
+    answer = client.get(
+        f"/v1/devices/me/open-session?workerId=shared-id&day={_day_of(when)}", headers=other
+    ).json()
+    assert answer == {"open": False, "onThisPhone": False}
+
+
+def test_another_companys_phone_cannot_reuse_a_punch_id_or_replace_a_punch(theirs):
+    from tests.test_punches import _punch, _token
+
+    when = _today_for_other()
+    mine = _punch("checkIn", when, workerId="w-mine")
+    batch = {"sentAt": datetime.now(UTC).isoformat()}
+    ok = client.post(
+        "/v1/punches:batch",
+        headers={"Authorization": f"Bearer {_token()}"},
+        json=batch | {"punches": [mine]},
+    )
+    assert ok.json()["accepted"] == [mine["id"]]
+    theirs_auth = {"Authorization": f"Bearer {theirs['device_token']}"}
+    same_id = client.post(
+        "/v1/punches:batch", headers=theirs_auth, json=batch | {"punches": [mine]}
+    ).json()
+    assert same_id["accepted"] == [] and same_id["duplicates"] == []
+    assert [r["reason"] for r in same_id["rejected"]] == ["conflict"]
+    # A "correction" naming my punch must not touch it either.
+    sneaky = _punch("checkIn", when, workerId="w-theirs", replaces=mine["id"], corrected=True)
+    client.post("/v1/punches:batch", headers=theirs_auth, json=batch | {"punches": [sneaky]})
+    with engine().connect() as conn:
+        rows = conn.exec_driver_sql(
+            "SELECT tenant_id, superseded_by FROM punches WHERE id = ?", (mine["id"],)
+        ).fetchall()
+    assert rows == [(T1, None)]
+
+
+def test_the_other_companys_phone_punches_against_its_own_roster(theirs):
+    """The same code that works for this company works for the other, with the
+    other's people and sites, and its punches are stored as the other's."""
+    from tests.test_punches import _punch, _today
+
+    punch = _punch(
+        "checkIn", _today(7), employeeId="T2E", workerId="t2-w", siteId=theirs["site_id"],
+        lat=25.2, lng=55.27, distance=0.0, siteLat=25.2, siteLng=55.27,
+    )  # fmt: skip
+    r = client.post(
+        "/v1/punches:batch",
+        headers={"Authorization": f"Bearer {theirs['device_token']}"},
+        json={"sentAt": datetime.now(UTC).isoformat(), "punches": [punch]},
+    ).json()
+    assert r["accepted"] == [punch["id"]] and r["flags"] == {}
+    with engine().connect() as conn:
+        row = conn.exec_driver_sql(
+            "SELECT tenant_id, person_id, place_id FROM punches WHERE id = ?", (punch["id"],)
+        ).first()
+    assert row == (T2, theirs["employee_id"], theirs["site_id"])
+    # And this company's code means nothing to them: its person is not on their roster.
+    other = _punch("checkIn", _today(8), employeeId="E1", workerId="t2-x")
+    r = client.post(
+        "/v1/punches:batch",
+        headers={"Authorization": f"Bearer {theirs['device_token']}"},
+        json={"sentAt": datetime.now(UTC).isoformat(), "punches": [other]},
+    ).json()
+    assert "unknown_employee" in r["flags"][other["id"]]
+
+
+def test_another_companys_zone_and_site_id_do_not_place_a_punch(theirs):
+    """A phone of this company standing inside the other company's zone, even
+    naming the other company's site id, is at none of this company's sites."""
+    from tests.test_punches import _punch, _send, _today, _token
+
+    p = _punch(
+        "checkIn", _today(7), siteId=theirs["site_id"], lat=25.2, lng=55.27, distance=0.0,
+        siteLat=25.2, siteLng=55.27,
+    )  # fmt: skip
+    answer = _send(_token(), [p]).json()
+    assert "unknown_site" in answer["flags"][p["id"]]
+    with engine().connect() as conn:
+        place = conn.exec_driver_sql(
+            "SELECT place_id FROM punches WHERE id = ?", (p["id"],)
+        ).scalar()
+    assert place is None
+
+
+def test_a_punch_id_is_the_same_punch_only_for_the_same_company():
+    """Device ids are unique, so the company check is a second lock: even if a
+    device id were ever reused across companies, the punch would not count as a resend."""
+    from app.modules.attendance import service as attendance
+    from app.modules.attendance.schemas import PunchIn
+
+    p = PunchIn(**_wire(_today_for_other()))
+    row = {
+        "tenant_id": T1,
+        "device_id": "d1",
+        "type": p.type,
+        "at_utc": p.at.astimezone(UTC).isoformat(),
+        "worker_id": p.workerId,
+    }
+    assert attendance._is_same(row, T1, "d1", p) is True
+    assert attendance._is_same(row, T2, "d1", p) is False
+
+
+def _wire(when) -> dict:
+    from tests.test_punches import _punch
+
+    return _punch("checkIn", when)
+
+
+def _today_for_other():
+    from tests.test_punches import _today
+
+    return _today(8)

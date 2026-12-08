@@ -6,9 +6,8 @@ and, step by step, becomes the source of truth for people, sites, rules and
 approvals. Only the "connected" app talks to it; the offline demo app never
 does. See docs/CONNECTED_PLATFORM_PLAN.md.
 
-Every module's routes are served under /v1. The unversioned paths the
-current app uses (/devices/pair, /punches/batch, ...) are served too, hidden
-from the API description, until the app moves to /v1 (plan, Day 11).
+Every module's routes are served under /v1 (and only there; the unversioned
+paths of the first app were removed on Day 11, once no app used them).
 """
 
 from collections.abc import AsyncIterator
@@ -40,8 +39,6 @@ from app.modules.tenancy.router import router as tenancy_router
 from app.modules.users.router import router as users_router
 
 V1 = "/v1"
-# Served at both the old path and /v1 until the app moves (plan, Day 11).
-_LEGACY_ROUTERS = (devices_router, attendance_router)
 
 
 @asynccontextmanager
@@ -83,9 +80,8 @@ def create_app() -> FastAPI:
     app.include_router(shifts_router, prefix=V1)
     app.include_router(sync_router, prefix=V1)
     app.include_router(privacy_router, prefix=V1)
-    for router in _LEGACY_ROUTERS:
-        app.include_router(router, prefix=V1)
-        app.include_router(router, include_in_schema=False)
+    app.include_router(devices_router, prefix=V1)
+    app.include_router(attendance_router, prefix=V1)
     # Deny by default: refuse to start if any route doesn't say who may call it.
     verify_routes(app)
     return app

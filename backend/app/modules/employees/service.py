@@ -161,6 +161,12 @@ def in_use(conn: Connection, kind: str, row_id: str) -> bool:
 # ------------------------------------------------- people and accounts
 
 
+def find_for_punch(conn: Connection, tenant_id: str, ref: str) -> RowMapping | None:
+    """Who a phone means by [ref] (an employee code or id), in this company only."""
+    ref = ref.strip()
+    return repo.find_by_code_or_id(conn, tenant_id, ref) if ref else None
+
+
 def for_user(conn: Connection, tenant_id: str, user_id: str) -> RowMapping | None:
     row = repo.for_user(conn, user_id)
     return row if row is not None and row["tenant_id"] == tenant_id else None

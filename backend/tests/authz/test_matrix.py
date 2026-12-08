@@ -148,7 +148,9 @@ class TestDenyByDefault:
     def test_route_access_is_what_we_expect(self):
         kinds = {(r.methods[0], r.path): r.kinds for r in route_access(create_app())}
         assert "public" in kinds[("POST", "/v1/auth/login")]
-        assert "device" in kinds[("POST", "/v1/punches/batch")]
+        assert "device" in kinds[("POST", "/v1/punches:batch")]
+        assert "device" in kinds[("GET", "/v1/devices/me/open-session")]
+        assert "device" in kinds[("GET", "/v1/devices/me")]
         assert "self" in kinds[("GET", "/v1/me")]
         assert "perm:roles.assign" in kinds[("POST", "/v1/users/{user_id}/roles")]
         assert "perm:users.read" in kinds[("GET", "/v1/users/{user_id}/roles")]

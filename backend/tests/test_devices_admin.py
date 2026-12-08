@@ -50,12 +50,17 @@ class TestPairCodes:
         )
         assert again.status_code == 403
 
-    def test_the_old_unversioned_pairing_path_still_works(self, root):
+    def test_the_old_unversioned_pairing_path_is_gone(self, root):
         code = post(root, "/v1/pair-codes").json()["code"]
         r = client.post(
             "/devices/pair", json={"code": code, "deviceName": "Old app", "platform": "android"}
         )
-        assert r.status_code == 200 and r.json()["token"]
+        assert r.status_code == 404
+        # ...and the code was not spent by the failed call.
+        r = client.post(
+            "/v1/devices/pair", json={"code": code, "deviceName": "New app", "platform": "android"}
+        )
+        assert r.status_code == 200
 
     def test_a_code_for_a_site_pairs_the_device_for_that_site(self, root):
         site = make_site("Gate A")

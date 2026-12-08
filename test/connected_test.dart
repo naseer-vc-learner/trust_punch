@@ -34,17 +34,17 @@ const _demo = Worker(
 );
 
 Punch _punch(Worker w, PunchType type, DateTime at) => Punch(
-      type: type,
-      at: at,
-      workerId: w.id,
-      employeeId: w.employeeId,
-      workerName: w.name,
-      siteId: _site.id,
-      siteName: _site.name,
-      latitude: 25.2049,
-      longitude: 55.2708,
-      distanceMeters: 11,
-    );
+  type: type,
+  at: at,
+  workerId: w.id,
+  employeeId: w.employeeId,
+  workerName: w.name,
+  siteId: _site.id,
+  siteName: _site.name,
+  latitude: 25.2049,
+  longitude: 55.2708,
+  distanceMeters: 11,
+);
 
 DateTime _yesterday(int h) {
   final n = DateTime.now();
@@ -65,6 +65,18 @@ class _FakeServer {
 
   /// What /open-session answers: null = checked out.
   bool? openOnThisPhone;
+
+  /// The query of each /open-session call (workerId, day).
+  final openQueries = <Map<String, String>>[];
+
+  /// Answer every upload with this status instead (a server that is down).
+  int? failWith;
+
+  /// Uploads received (answered or not).
+  int attempts = 0;
+
+  /// Refuse every punch with this reason.
+  String? refuse;
 
   Uri get url => Uri.parse('http://127.0.0.1:${_http.port}');
 
@@ -91,14 +103,15 @@ class _FakeServer {
           'version': '0.2.0',
           'serverTime': DateTime.now().toUtc().toIso8601String(),
         });
-      case final path when path.endsWith('/open-session'):
+      case '/v1/devices/me/open-session':
+        openQueries.add(req.uri.queryParameters);
         final on = openOnThisPhone;
         answer(200, {'open': on != null, 'onThisPhone': on ?? false});
-      case '/devices/pair':
+      case '/v1/devices/pair':
         json()['code'] == code
             ? answer(200, {'deviceId': 'd1', 'token': token})
             : answer(403, {'detail': 'Code not valid'});
-      case '/punches/batch':
+      case '/v1/punches:batch':
         if (forgetDevices ||
             req.headers.value('authorization') != 'Bearer $token') {
           answer(401, {'detail': 'Not paired'});
@@ -107,7 +120,24 @@ class _FakeServer {
         final punches = [
           for (final p in json()['punches'] as List) p as Map<String, dynamic>,
         ];
+        attempts++;
+        if (failWith != null) {
+          answer(failWith!, {'detail': 'down'});
+          return;
+        }
         batches.add(punches);
+        final why = refuse;
+        if (why != null) {
+          answer(200, {
+            'accepted': [],
+            'duplicates': [],
+            'rejected': [
+              for (final p in punches) {'id': p['id'], 'reason': why},
+            ],
+            'flags': {},
+          });
+          return;
+        }
         final accepted = <String>[], duplicates = <String>[];
         for (final p in punches) {
           final id = p['id'] as String;
@@ -147,17 +177,22 @@ void main() {
   tearDown(() => server.close());
 
   PunchSync sync({String? token}) => PunchSync(
-        store: store,
-        api: ServerApi(baseUrl: server.url),
-        tokens: MemoryTokenStore(token),
-        every: const Duration(hours: 1),
-      );
+    store: store,
+    api: ServerApi(baseUrl: server.url),
+    tokens: MemoryTokenStore(token),
+    every: const Duration(hours: 1),
+  );
 
   Future<void> day(Worker w) async {
-    for (final (type, h) in [(PunchType.checkIn, 7), (PunchType.checkOut, 16)]) {
+    for (final (type, h) in [
+      (PunchType.checkIn, 7),
+      (PunchType.checkOut, 16),
+    ]) {
       final at = _yesterday(h);
-      await store.recordPunch(store.planAt(w.id, _site, now: at),
-          _punch(w, type, at));
+      await store.recordPunch(
+        store.planAt(w.id, _site, now: at),
+        _punch(w, type, at),
+      );
     }
   }
 
@@ -168,10 +203,14 @@ void main() {
     });
 
     test('plain http only to this phone itself', () {
-      expect(() => ServerApi(baseUrl: Uri.parse('http://192.168.1.5:8443')),
-          throwsArgumentError);
-      expect(ServerApi(baseUrl: Uri.parse('https://192.168.1.5:8443')),
-          isNotNull);
+      expect(
+        () => ServerApi(baseUrl: Uri.parse('http://192.168.1.5:8443')),
+        throwsArgumentError,
+      );
+      expect(
+        ServerApi(baseUrl: Uri.parse('https://192.168.1.5:8443')),
+        isNotNull,
+      );
     });
 
     test('health: up, or reported as down without throwing', () async {
@@ -179,8 +218,9 @@ void main() {
       final unused = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final port = unused.port;
       await unused.close();
-      final down =
-          await ServerApi(baseUrl: Uri.parse('http://127.0.0.1:$port')).health();
+      final down = await ServerApi(
+        baseUrl: Uri.parse('http://127.0.0.1:$port'),
+      ).health();
       expect(down.ok, isFalse);
       expect(down.error, 'Not reachable');
     });
@@ -209,8 +249,13 @@ void main() {
     await s.start();
     await expectLater(
       s.pair('000000', 'Gate'),
-      throwsA(isA<ServerException>()
-          .having((e) => e.problem, 'problem', ServerProblem.refused)),
+      throwsA(
+        isA<ServerException>().having(
+          (e) => e.problem,
+          'problem',
+          ServerProblem.refused,
+        ),
+      ),
     );
     expect(s.paired, isFalse);
     s.dispose();
@@ -236,13 +281,14 @@ void main() {
     s.dispose();
   });
 
-  test('every attempt says what it did, even with nothing to send',
-      () async {
+  test('every attempt says what it did, even with nothing to send', () async {
     final s = sync(token: server.token);
     await s.start();
     await s.syncNow();
-    expect(s.lastOutcome!.summary,
-        'Nothing waiting: everything is already on the server');
+    expect(
+      s.lastOutcome!.summary,
+      'Nothing waiting: everything is already on the server',
+    );
 
     await day(_asha);
     await day(_demo);
@@ -264,8 +310,11 @@ void main() {
     await s.syncNow();
     await s.syncNow();
 
-    expect(server.batches.length, greaterThanOrEqualTo(2),
-        reason: 'sent again: the first answer never arrived');
+    expect(
+      server.batches.length,
+      greaterThanOrEqualTo(2),
+      reason: 'sent again: the first answer never arrived',
+    );
     expect(server.stored, hasLength(2), reason: 'but stored once each');
     expect(s.waiting, 0);
     s.dispose();
@@ -287,12 +336,16 @@ void main() {
     final s = sync(token: server.token);
     await s.start();
     final at = _yesterday(7);
-    await store.recordPunch(store.planAt(_asha.id, _site, now: at),
-        _punch(_asha, PunchType.checkIn, at));
+    await store.recordPunch(
+      store.planAt(_asha.id, _site, now: at),
+      _punch(_asha, PunchType.checkIn, at),
+    );
     // Forgot to check out: the next day's check-in closes it automatically.
     final next = at.add(const Duration(days: 1));
-    await store.recordPunch(store.planAt(_asha.id, _site, now: next),
-        _punch(_asha, PunchType.checkIn, next));
+    await store.recordPunch(
+      store.planAt(_asha.id, _site, now: next),
+      _punch(_asha, PunchType.checkIn, next),
+    );
     await s.syncNow();
     final auto = store.punchesFor(_asha.id, at).firstWhere((p) => p.auto);
 
@@ -312,23 +365,34 @@ void main() {
     s.dispose();
   });
 
-  test('asks the server whether the worker is on the clock elsewhere',
-      () async {
-    final s = sync(token: server.token);
-    await s.start();
-    server.openOnThisPhone = false; // checked in on another phone
-    expect(await s.checkedInElsewhere(_asha), isTrue);
-    server.openOnThisPhone = true; // on this phone: the local rule decides
-    expect(await s.checkedInElsewhere(_asha), isFalse);
-    server.openOnThisPhone = null; // not checked in
-    expect(await s.checkedInElsewhere(_asha), isFalse);
-    expect(await s.checkedInElsewhere(_demo), isNull, reason: 'demo stays local');
+  test(
+    'asks the server whether the worker is on the clock elsewhere',
+    () async {
+      final s = sync(token: server.token);
+      await s.start();
+      server.openOnThisPhone = false; // checked in on another phone
+      expect(await s.checkedInElsewhere(_asha), isTrue);
+      server.openOnThisPhone = true; // on this phone: the local rule decides
+      expect(await s.checkedInElsewhere(_asha), isFalse);
+      server.openOnThisPhone = null; // not checked in
+      expect(await s.checkedInElsewhere(_asha), isFalse);
+      expect(
+        await s.checkedInElsewhere(_demo),
+        isNull,
+        reason: 'demo stays local',
+      );
+      expect(server.openQueries.first['workerId'], _asha.id);
+      expect(server.openQueries.first['day'], matches(r'^\d{4}-\d{2}-\d{2}$'));
 
-    await server.close();
-    expect(await s.checkedInElsewhere(_asha), isNull,
-        reason: 'offline: cannot tell, so the punch goes ahead');
-    s.dispose();
-  });
+      await server.close();
+      expect(
+        await s.checkedInElsewhere(_asha),
+        isNull,
+        reason: 'offline: cannot tell, so the punch goes ahead',
+      );
+      s.dispose();
+    },
+  );
 
   test('unpaired, it cannot tell either', () async {
     final s = sync();
@@ -363,5 +427,172 @@ void main() {
     expect(punches.single.id, hasLength(36));
     expect(punches.single.workerName, 'Asha');
     db.close();
+  });
+
+  group('a week offline, and a long queue', () {
+    DateTime on(int daysAgo, int hour) {
+      final n = DateTime.now();
+      return DateTime(n.year, n.month, n.day - daysAgo, hour);
+    }
+
+    Future<void> fullDay(Worker w, int daysAgo) async {
+      for (final (type, h) in [
+        (PunchType.checkIn, 7),
+        (PunchType.breakStart, 12),
+        (PunchType.breakEnd, 13),
+        (PunchType.checkOut, 16),
+      ]) {
+        final at = on(daysAgo, h);
+        await store.recordPunch(
+          store.planAt(w.id, _site, now: at),
+          _punch(w, type, at),
+        );
+      }
+    }
+
+    test(
+      'seven days made with the server down all arrive once, in order',
+      () async {
+        var now = DateTime.now();
+        final s = PunchSync(
+          store: store,
+          api: ServerApi(baseUrl: server.url),
+          tokens: MemoryTokenStore(server.token),
+          every: const Duration(hours: 1),
+          clock: () => now,
+        );
+        await s.start();
+        server.failWith = 503; // the server is off all week
+        for (var back = 7; back >= 1; back--) {
+          await fullDay(_asha, back);
+          await s.syncNow(); // an attempt now and then, all failing
+          now = now.add(const Duration(hours: 6));
+        }
+        expect(s.waiting, 28, reason: 'nothing lost while it was off');
+        expect(server.stored, isEmpty);
+        expect(s.failuresInARow, greaterThan(0));
+
+        server.failWith = null;
+        await s.syncNow(); // one sync is enough
+        expect(s.waiting, 0);
+        expect(server.stored.length, 28);
+        final ids = [
+          for (final b in server.batches)
+            for (final p in b) p['id'],
+        ];
+        expect(ids.toSet().length, ids.length, reason: 'no duplicates');
+        final times = [
+          for (final b in server.batches)
+            for (final p in b) DateTime.parse(p['at'] as String),
+        ];
+        expect([...times]..sort(), times, reason: 'the order they happened in');
+        expect(s.failuresInARow, 0);
+        expect(s.retryAt, isNull);
+
+        await s.syncNow();
+        expect(server.stored.length, 28, reason: 'nothing more to send');
+        s.dispose();
+      },
+    );
+
+    test('ten thousand waiting punches go up in batches, once each', () async {
+      final workers = [
+        for (var i = 0; i < 250; i++)
+          Worker(
+            id: 'q$i',
+            employeeId: 'Q$i',
+            name: 'Queue $i',
+            embeddings: const [],
+          ),
+      ];
+      await store.batch(() async {
+        for (final w in workers) {
+          await store.addWorker(w);
+        }
+        for (var back = 10; back >= 1; back--) {
+          for (final w in workers) {
+            await fullDay(w, back);
+          }
+        }
+      });
+      final s = sync(token: server.token);
+      await s.start();
+      expect(s.waiting, 10000);
+      await s.syncNow();
+      expect(s.waiting, 0);
+      expect(server.stored.length, 10000);
+      expect(server.batches.every((b) => b.length <= 200), isTrue);
+      expect(server.batches.length, 50);
+      expect(s.lastOutcome!.sent, 10000);
+      s.dispose();
+    });
+
+    test('the back-off doubles up to a limit, and a good try resets it', () {
+      final s = sync(token: server.token);
+      expect(
+        [for (var n = 0; n <= 9; n++) s.backoffAfter(n).inSeconds],
+        [0, 30, 60, 120, 240, 480, 960, 1800, 1800, 1800],
+      );
+    });
+
+    test('automatic tries wait out a back-off; "send now" does not', () async {
+      var now = DateTime(2030, 1, 1, 9);
+      final s = PunchSync(
+        store: store,
+        api: ServerApi(baseUrl: server.url),
+        tokens: MemoryTokenStore(server.token),
+        every: const Duration(hours: 1),
+        clock: () => now,
+      );
+      await s.start();
+      await day(_asha);
+      server.failWith = 503;
+      await s.syncNow();
+      final first = server.attempts;
+      expect(s.failuresInARow, 1);
+      expect(s.retryAt, now.add(const Duration(seconds: 30)));
+      expect(s.lastOutcome!.summary, contains('trying again in 30 s'));
+
+      now = now.add(const Duration(seconds: 10));
+      await s.autoTry();
+      expect(server.attempts, first, reason: 'still waiting');
+
+      await s.syncNow(); // the person pressed the button
+      expect(server.attempts, first + 1);
+      expect(s.failuresInARow, 2);
+      expect(s.retryAt, now.add(const Duration(minutes: 1)));
+
+      now = now.add(const Duration(minutes: 2));
+      server.failWith = null;
+      await s.autoTry();
+      expect(s.waiting, 0, reason: 'due again, and it got through');
+      expect(s.failuresInARow, 0);
+      s.dispose();
+    });
+
+    test('a phone that is not paired is never backed off', () async {
+      final s = sync(token: server.token);
+      await s.start();
+      await day(_asha);
+      server.forgetDevices = true; // 401: pair again
+      await s.syncNow();
+      expect(s.paired, isFalse);
+      expect(s.failuresInARow, 0);
+      s.dispose();
+    });
+
+    test('a punch the server refuses is not sent again', () async {
+      server.refuse = 'wrong_person';
+      final s = sync(token: server.token);
+      await s.start();
+      await day(_asha);
+      await s.syncNow();
+      expect(s.waiting, 0);
+      expect(s.refused, 2);
+      final before = server.attempts;
+      await s.syncNow();
+      expect(server.attempts, before, reason: 'nothing left to send');
+      s.dispose();
+    });
   });
 }

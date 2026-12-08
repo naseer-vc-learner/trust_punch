@@ -246,6 +246,17 @@ def delete_region(conn: Connection, tenant_id: str, by: By, region_id: str) -> N
 # ----------------------------------------------------------------- sites
 
 
+def zones_of_open_sites(conn: Connection, tenant_id: str) -> list[RowMapping]:
+    """(site_id, lat, lng, radius_m) of every zone of every open site: what a
+    punch's position is matched against."""
+    return repo.places_with_zones(conn, tenant_id)
+
+
+def site_exists(conn: Connection, tenant_id: str, site_id: str) -> bool:
+    row = repo.get(conn, sites, site_id)
+    return row is not None and row["tenant_id"] == tenant_id
+
+
 def get_site(conn: Connection, tenant_id: str, site_id: str) -> RowMapping:
     row = repo.get(conn, sites, site_id)
     if row is None or row["tenant_id"] != tenant_id:
