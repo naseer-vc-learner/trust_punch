@@ -112,6 +112,11 @@ def test_a_day_four_database_upgrades_in_place(tmp_path):
     assert tuple(session) == ("u1", None, None, None, None)
     assert db.execute("SELECT seq, last_hash FROM audit_heads").fetchall() == [(0, "0" * 64)]
     triggers = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
-    assert triggers == {"audit_events_no_update", "audit_events_no_delete"}
+    assert triggers == {
+        "audit_events_no_update",
+        "audit_events_no_delete",
+        "policy_versions_no_update",
+        "policy_versions_no_delete",
+    }
     current, head = schema_status(path)
     assert current == head

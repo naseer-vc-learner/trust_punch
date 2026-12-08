@@ -193,13 +193,18 @@ in the console; release builds collect nothing.
   `PunchGuards.checkedInElsewhere`; offline or unpaired it can't tell and
   lets the punch through, and the server flags `other_phone` on upload. A
   checkout not yet uploaded from phone A can still block phone B briefly.
-- **Two credentials in the connected app (until Day 11):** the phone's own
+- **Two credentials in the connected app:** the phone's own
   device token (pairing code; uploads punches, as before) and the person's
   session (sign-in; roster, shifts). Punching still uses the local workers; the
   roster doesn't feed it yet. The session lives in the Keychain/Keystore and
   is renewed one request at a time (the server treats a reused refresh token as
   theft); signing out wipes the tokens and the saved roster. With no
   `API_BASE_URL` the connected app opens straight on the punching screens.
+- **Day maths exists three times and is held together by
+  `contracts/policy-cases/`:** the server (`modules/policy/engine.py`), the
+  connected app (`connected/policy/day_rules.dart`) and, for the default
+  rules, the demo's `AttendanceStore`. `test/policy_cases_test.dart` fails if
+  hours or flags change in one of them only.
 - **Never run `dart format lib`** (or on any folder you didn't write): it
   reformats the demo's files. Format only `lib/src/connected` and new tests.
 - **Server sync is offline-first** (connected app only): every saved punch

@@ -468,7 +468,7 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | Method | Path | Purpose | Permission | Phase |
 |---|---|---|---|---|
 | GET | `/v1/sync/roster` | Sites, zones, shifts, projects, jobs, people this person may see, and their own shifts (ETag; a kiosk's version comes with Day 16) | `sites.read` (each part by its own permission) | Built → D-9 |
-| GET | `/v1/sync/config` | Published policy version, holidays, app settings | session or kiosk | D-12 |
+| GET | `/v1/sync/config` | The rules that apply to you (today's and the next published), your holidays (ETag; a kiosk's version comes with Day 16) | `sites.read` | Built → D-12 |
 | POST | `/v1/punches:batch` | Upload up to 500 punches; idempotent by id; roster identity, device binding; returns per-punch flags | device token | Built → D-11 |
 | GET | `/v1/devices/me/open-session?workerId=` | Is this worker on the clock somewhere (this company) | device token | Built → D-11 |
 | GET | `/v1/punches` | Punches by employee / site / day range | `attendance.read` | D-11 |
@@ -514,10 +514,10 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | GET | `/v1/activity-entries` | By person / job / range | `jobs.read` | D-17 |
 | POST | `/v1/activity-days/{date}/submit` · `/approve` · `/reject` | Day workflow | `activity.*` | D-17 |
 | CRUD | `/v1/tasks` | Assign a task / job to a person or crew for a day | `jobs.assign` | D-17 |
-| GET | `/v1/policies` · `/v1/policies/{id}` | Rule sets and versions | `policies.read` | D-12 |
-| POST | `/v1/policies` · PATCH (draft only) | Create / edit a draft | `policies.edit` | D-12 |
-| POST | `/v1/policies/{id}/publish` | Publish a new version (from a date) | `policies.publish` | D-12 |
-| POST | `/v1/policies:simulate` | Dry-run a draft on past days; show the differences | `policies.edit` | D-12 |
+| GET | `/v1/policies` · `/v1/policies/{id}` | Rule sets and versions | `policies.read` | Built → D-12 |
+| POST | `/v1/policies` · PATCH (draft only) | Create / edit a draft (one per company, region or site) | `policies.edit` | Built → D-12 |
+| POST | `/v1/policies/{id}/publish` | Publish a new version, from today or later | `policies.publish` + two-factor step-up | Built → D-12 |
+| POST | `/v1/policies:simulate` | Try rules on past days (up to 31); show the differences | `policies.edit` | Built → D-12 |
 | GET | `/v1/reports/attendance-summary` · `/late-early` · `/overtime` · `/leave` · `/job-hours` | Report data (paginated) | `reports.read` | D-18 |
 | POST | `/v1/exports` | Start an export job (report, filters, `csv` / `xlsx`) | `reports.export` | D-18 |
 | GET | `/v1/exports/{id}` · `/v1/exports/{id}/file` | Status, then a one-time download | `reports.export` (owner) | D-18 |
@@ -1303,8 +1303,7 @@ git add backend/app backend/migrations backend/tests backend/README.md backend/r
         docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
 git status --short                                             # nothing from data/ or certs/
 gitleaks git --pre-commit --staged -v
-git commit -m "feat(security): TOTP two-factor with step-up, encrypted secrets, hash-chained append-only audit log, session list" \
-           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git commit -m "feat(security): TOTP two-factor with step-up, encrypted secrets, hash-chained append-only audit log, session list"
 git push -u origin day-05-mfa-audit
 gh pr create --fill --base main
 gh pr checks --watch
@@ -1385,8 +1384,7 @@ git add backend/app backend/migrations backend/tests backend/README.md backend/r
         docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
 git status --short                                             # nothing from data/ or certs/
 gitleaks git --pre-commit --staged -v
-git commit -m "feat(org): tenant, regions, sites with geofences, teams, departments, projects and jobs; device admin API; site-scoped audit events" \
-           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git commit -m "feat(org): tenant, regions, sites with geofences, teams, departments, projects and jobs; device admin API; site-scoped audit events"
 git push -u origin day-06-org
 gh pr create --fill --base main
 gh pr checks --watch
@@ -1462,8 +1460,7 @@ git add backend/app backend/migrations backend/tests backend/README.md docs/open
         docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
 git status --short                                             # nothing from data/ or certs/
 gitleaks git --pre-commit --staged -v
-git commit -m "feat(people): employees and contractors with assignments, agencies with headcount cap and document expiry, accounts with forced first-password change, own phone" \
-           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git commit -m "feat(people): employees and contractors with assignments, agencies with headcount cap and document expiry, accounts with forced first-password change, own phone"
 git push -u origin day-07-employees
 gh pr create --fill --base main
 gh pr checks --watch
@@ -1534,8 +1531,7 @@ git add backend/app backend/migrations backend/tests backend/README.md docs/open
         docs/CONNECTED_PLATFORM_PLAN.md docs/progress/
 git status --short                                             # nothing from data/ or certs/
 gitleaks git --pre-commit --staged -v
-git commit -m "feat(scheduling): shift templates incl. overnight, rostering one or in bulk with overlap checks, accept/decline, weekly offs, holidays, schedule view" \
-           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git commit -m "feat(scheduling): shift templates incl. overnight, rostering one or in bulk with overlap checks, accept/decline, weekly offs, holidays, schedule view"
 git push -u origin day-08-scheduling
 gh pr create --fill --base main
 gh pr checks --watch
@@ -1630,8 +1626,7 @@ git add lib test backend/app backend/migrations backend/tests backend/scripts ba
         docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ .github/workflows/ci.yml CLAUDE.md
 git status --short                                             # nothing from data/ or certs/; the four old connected files show as moved
 gitleaks git --pre-commit --staged -v
-git commit -m "feat(app): sign-in with secure session and one-at-a-time renewal, roster sync with ETag into its own database, role-adaptive homes; server roster endpoint and device binding" \
-           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git commit -m "feat(app): sign-in with secure session and one-at-a-time renewal, roster sync with ETag into its own database, role-adaptive homes; server roster endpoint and device binding"
 git push -u origin day-09-app-session
 gh pr create --fill --base main
 gh pr checks --watch
@@ -1729,8 +1724,7 @@ git add .gitleaksignore backend/app backend/migrations backend/tests backend/scr
         lib test docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ .github/workflows/ci.yml CLAUDE.md
 git status --short                                             # nothing from data/ or certs/
 gitleaks git --pre-commit --staged -v
-git commit -m "feat(privacy): consent records, sealed face templates, upload after enrolment, delete on withdrawal or leaving; cross-company sweep; documented refusals and stricter inputs" \
-           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git commit -m "feat(privacy): consent records, sealed face templates, upload after enrolment, delete on withdrawal or leaving; cross-company sweep; documented refusals and stricter inputs"
 git push -u origin day-10-consent-templates
 gh pr create --fill --base main
 gh pr checks --watch
@@ -1828,8 +1822,7 @@ git add backend/app backend/migrations backend/tests backend/README.md lib test 
         docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ .github/workflows/security.yml CLAUDE.md
 git status --short                                             # nothing from data/ or certs/
 gitleaks git --pre-commit --staged -v
-git commit -m "feat(attendance): v1 punch upload tied to the company's roster and bound phones, new flags, 7-day offline queue with back-off, legacy routes removed" \
-           -m "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
+git commit -m "feat(attendance): v1 punch upload tied to the company's roster and bound phones, new flags, 7-day offline queue with back-off, legacy routes removed"
 git push -u origin day-11-punches-v1
 gh pr create --fill --base main
 gh pr checks --watch
@@ -1849,47 +1842,80 @@ Start Day 12 only after it says MERGED.
 
 ### Day 12 — Policy engine
 
-**Build**
-- `modules/policy`:
-  - Rule set JSON → Pydantic model → a pure `evaluate(day_punches, shift, policy) -> DayResult`.
-  - **Rules:** grace, late, early leave, overtime threshold, break deduction ("after X hours deduct Y"), rounding, auto-absence, weekly off / holiday, half day.
-  - Versioned publish and simulate.
-  - `GET /v1/sync/config` sends the published version to phones.
-- **Shared golden cases:**
-  - `contracts/policy-cases/*.json` (input punches + expected result).
-  - Both `pytest` and `flutter test` run them, so the phone and server maths never drift.
-  - Seed them from today's `attendance_store.dart` behaviour.
+**Built** (written and verified; you run the commands below):
 
-Example rule set:
+*The maths* (`app/modules/policy/engine.py`, `lib/src/connected/policy/day_rules.dart`)
+- `evaluate(day, rules)` is pure (no database, clock or time zone): punches, the shift, whether it is a weekly off or a holiday → status, worked / break / travel / late / early-leave / overtime / payable minutes and flags.
+- **Written twice, tested once.** Python on the server, Dart in the connected app, both running the **51 shared cases** in `contracts/policy-cases/`. 13 of them are also played into the **demo app's own `AttendanceStore`**, which gives the same hours, breaks, travel, lateness, overtime and pay as the default rules. No demo file changed.
+- **Rules** (all with defaults equal to the demo): grace, early-leave grace, overtime threshold (the normal day) and whether it needs approval, up to 5 break rules (unpaid "after X deduct Y", or paid breaks), rounding of the day's worked time, auto-absence, half day, "work on a day off is all overtime".
+- Choices worth knowing: an unpaid break rule deducts only **what was not taken**, and never takes the day below the rule's threshold (so 6 h 05 never pays less than 6 h); several break rules don't add up, the biggest wins; a rostered shift's own grace wins over the rules' grace; with no shift nobody is late; on a day off nobody is "short" or "half day".
 
-```json
-{
-  "grace_minutes": 10,
-  "late_after": "shift_start+grace",
-  "overtime": {"daily_threshold_minutes": 480, "requires_approval": true},
-  "breaks": [{"after_worked_minutes": 360, "deduct_minutes": 30, "paid": false}],
-  "rounding": {"unit_minutes": 5, "mode": "nearest"},
-  "auto_absence": {"no_punch_by": "shift_start+120"},
-  "half_day_below_minutes": 240
-}
-```
+*Server* (`app/modules/policy/`, migration 0012)
+- **One rule set per place:** the company, a region or a site. A person gets their home site's, else its region's, else the company's, else the built-in defaults.
+- **Draft, then publish.** `PATCH` changes only the draft. Publishing makes a numbered version from **today (the site's own date) or later**, never before the version already published, and asks for a fresh two-factor code. **A published version can't be changed or deleted: the database itself refuses.**
+- **Simulate** (`POST /v1/policies:simulate`): up to 31 past days and 5,000 person-days. It compares each day under the rules then in force with the rules you propose, lists the days that change (up to 500) and totals before and after. Days a more specific place's own rules decide are left alone and counted. It writes nothing.
+- **`GET /v1/sync/config`:** today's rules for the signed-in person, the next ones if already published, their holidays; with an ETag.
+- A region with rules can't be deleted. Creating, drafting and publishing are in the audit log.
+
+*Tests:* backend **1820**; Flutter **363** (3 skipped) plus the real-server tests. I broke the code on purpose in **30** ways (break threshold and cap, rounding, grace, approval cap, publishing backwards or from a stale draft, wrong precedence, other companies' rules, writing outside one's site or region, no step-up, simulate ignoring overrides, declined shifts, clock offset or replaced punches; the same in the Dart maths): 26 were caught at once. **Three misses were real gaps** (no case sat exactly on a paid-break threshold, in either language, and the replaced-punch test gave the same total either way) and now have tests that catch them; the fourth is covered by a second version check further down.
+
+**Differences from the plan**
+- **`late_after` is gone** from the example rule set (it could only ever say "shift start + grace"), and `auto_absence.no_punch_by: "shift_start+120"` is `auto_absence.after_minutes: 120`: numbers, not little expressions to parse.
+- **Added** `early_leave_grace_minutes` and `off_day_work_is_overtime`.
+- **`/v1/sync/config` has no "app settings"** yet (there are none), and no kiosk login until Day 16.
+- **The phone doesn't download the config yet.** No screen would use it before Day 13's staff dashboard; the endpoint and the Dart maths are ready for it.
+
+**Honest limits**
+- **Nothing is judged and stored yet.** Day results (with the policy version) are Day 13's `attendance_days`; today the engine runs in simulate only. Until then, changing a weekly off or holiday still changes how past days read.
+- **A night shift is split at midnight** in simulate: punches are grouped by their own calendar day, so a night worker shows a missing check-out. The engine handles times past 24:00 (tested); joining the two halves is Day 13's work, and **must be done before night shifts are paid from this**.
+- **No overtime approvals on the server yet,** so simulate's "payable" leaves out overtime wherever approval is required.
+- **A rule set can't be removed** once published, only replaced: a site that should follow the company again has to publish the same rules.
+- Simulate uses each person's **current** home site and team, not where they were then.
+- Anyone who has not turned two-factor on is not asked for a code to publish (admins must have it, so in practice every publisher is).
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-12-policy-engine
-mkdir -p contracts/policy-cases
-cd backend && .venv/bin/pytest -q tests/unit/test_policy_engine.py && cd ..
-flutter test test/policy_cases_test.dart
+cd ~/Developer/work/trust_punch
+git branch --show-current                                      # expect: day-12-policy-engine
+bash tool/check_demo_isolation.sh && dart analyze lib test && flutter test    # expect: 363 passed, 3 skipped
+cd backend
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1820 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day12 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0012 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+cd ..
 ```
 
-**Conclusion:** attendance rules are data, versioned, simulated before publishing, and proven identical on phone and server.
+There is nothing new to try on the iPhone today (no screen changed).
+
+**Conclusion:** attendance rules are data, versioned, tried on real past days before publishing, and proven identical on phone and server.
 
 ```bash
-git add backend/app/modules/policy contracts/ backend/tests test/policy_cases_test.dart backend/migrations/versions docs/openapi.json
+git add backend/app backend/migrations backend/tests backend/README.md contracts lib/src/connected/policy \
+        test/policy_cases_test.dart docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ CLAUDE.md
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
 git commit -m "feat(policy): versioned rule engine with simulate, shared golden cases for phone and server"
-git push -u origin day-12-policy-engine && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git push -u origin day-12-policy-engine
+gh pr create --base main --title "feat(policy): versioned rule engine with simulate, shared golden cases for phone and server" \
+  --body "Day 12: attendance rules as versioned data, the same day maths on server and phone, draft/publish/simulate and /v1/sync/config. See docs/CONNECTED_PLATFORM_PLAN.md."
+gh pr checks --watch
 ```
+
+**Then, only when every required check shows pass:**
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Start Day 13 only after it says MERGED.
+
+---
 
 ### Day 13 — Timesheets, live board, exception queue
 

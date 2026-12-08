@@ -240,6 +240,13 @@ class TestDayOneRoutesAreGated:
         ("DELETE", "/v1/holidays/{holiday_id}"): "shifts.manage",
         # Day 9
         ("GET", "/v1/sync/roster"): "sites.read",
+        ("GET", "/v1/sync/config"): "sites.read",
+        ("GET", "/v1/policies"): "policies.read",
+        ("POST", "/v1/policies"): "policies.edit",
+        ("GET", "/v1/policies/{policy_id}"): "policies.read",
+        ("PATCH", "/v1/policies/{policy_id}"): "policies.edit",
+        ("POST", "/v1/policies/{policy_id}/publish"): "policies.publish",
+        ("POST", "/v1/policies:simulate"): "policies.edit",
         ("POST", "/v1/devices/{device_id}/bind"): "users.update",
         ("POST", "/v1/devices/{device_id}/unbind"): "users.update",
         # Day 10
@@ -261,7 +268,7 @@ class TestDayOneRoutesAreGated:
         prefixes = (
             "/v1/tenant", "/v1/regions", "/v1/sites", "/v1/teams", "/v1/departments",
             "/v1/projects", "/v1/pair-codes", "/v1/employees", "/v1/agencies", "/v1/agency-documents",
-            "/v1/users", "/v1/shifts", "/v1/shift-assignments", "/v1/weekly-offs", "/v1/holidays",
+            "/v1/users", "/v1/shifts", "/v1/shift-assignments", "/v1/weekly-offs", "/v1/holidays", "/v1/policies",
             "/v1/sync",
         )  # fmt: skip
         for r in route_access(create_app()):

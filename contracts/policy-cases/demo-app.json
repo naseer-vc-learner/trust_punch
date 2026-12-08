@@ -1,0 +1,83 @@
+{
+  "about": "Default rules. The demo app's AttendanceStore agrees on these.",
+  "cases": [
+    {
+      "name": "an on-time full day with an hour's break",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "12:00", "site": "a"}, {"type": "breakEnd", "at": "13:00", "site": "a"}, {"type": "checkOut", "at": "18:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "18:00", "workedMinutes": 480, "payableMinutes": 480, "breakMinutes": 60}
+    },
+    {
+      "name": "exactly the grace after the start is not late",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:10", "site": "a"}, {"type": "checkOut", "at": "17:10", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:10", "lastOut": "17:10", "workedMinutes": 480, "payableMinutes": 480}
+    },
+    {
+      "name": "one second past the grace is late, counted from the start",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:10:01", "site": "a"}, {"type": "checkOut", "at": "17:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:10:01", "lastOut": "17:00", "workedMinutes": 469, "payableMinutes": 469, "lateMinutes": 10, "flags": ["late", "short"]}
+    },
+    {
+      "name": "overtime is not paid before it is approved",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "19:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "19:30", "workedMinutes": 630, "payableMinutes": 480, "overtimeMinutes": 150, "flags": ["overtime"]}
+    },
+    {
+      "name": "approved overtime is paid",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "approvedOvertimeMinutes": 150, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "19:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "19:30", "workedMinutes": 630, "payableMinutes": 630, "overtimeMinutes": 150, "flags": ["overtime"]}
+    },
+    {
+      "name": "a short day, left early",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "15:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "15:00", "workedMinutes": 360, "payableMinutes": 360, "earlyLeaveMinutes": 120, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "a forgotten check-out stops counting at the last punch",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "12:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": null, "workedMinutes": 180, "payableMinutes": 180, "flags": ["missing_check_out", "short"]}
+    },
+    {
+      "name": "moving between locations is travel, not work",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "08:00", "site": "a"}, {"type": "checkOut", "at": "12:00", "site": "a", "auto": true}, {"type": "checkIn", "at": "12:30", "site": "b"}, {"type": "checkOut", "at": "16:30", "site": "b"}]},
+      "expect": {"status": "present", "firstIn": "08:00", "lastOut": "16:30", "workedMinutes": 480, "payableMinutes": 480, "travelMinutes": 30, "earlyLeaveMinutes": 30, "flags": ["auto_checkout", "early_leave"]}
+    },
+    {
+      "name": "going out and back to the same place is not travel",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "12:00", "site": "a"}, {"type": "checkIn", "at": "13:00", "site": "a"}, {"type": "checkOut", "at": "17:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:30", "workedMinutes": 450, "payableMinutes": 450, "flags": ["short"]}
+    },
+    {
+      "name": "corrected and clock-suspect punches mark the day",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a", "corrected": true}, {"type": "checkOut", "at": "17:00", "site": "a", "clockSuspect": true}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:00", "workedMinutes": 480, "payableMinutes": 480, "flags": ["clock_suspect", "corrected"]}
+    },
+    {
+      "name": "finishing straight from a break",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "16:00", "site": "a"}, {"type": "checkOut", "at": "17:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:00", "workedMinutes": 420, "payableMinutes": 420, "breakMinutes": 60, "flags": ["short"]}
+    },
+    {
+      "name": "lateness follows the location's own shift",
+      "demoStore": true,
+      "day": {"shift": {"start": "14:00", "end": "22:00"}, "punches": [{"type": "checkIn", "at": "14:05", "site": "a"}, {"type": "checkOut", "at": "22:05", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "14:05", "lastOut": "22:05", "workedMinutes": 480, "payableMinutes": 480}
+    },
+    {
+      "name": "a day with only a check-out is judged from that punch",
+      "demoStore": true,
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkOut", "at": "17:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "17:00", "lastOut": "17:00", "workedMinutes": 0, "payableMinutes": 0, "lateMinutes": 480, "flags": ["late", "short"]}
+    }
+  ]
+}

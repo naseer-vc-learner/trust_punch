@@ -19,7 +19,7 @@ when nothing changed. Everything is read-only: this module writes nothing.
 import hashlib
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Connection, RowMapping
@@ -28,6 +28,7 @@ from app.core import pagination
 from app.modules.employees import service as employees
 from app.modules.jobs import service as jobs
 from app.modules.org import service as org
+from app.modules.policy import service as policy
 from app.modules.shifts import service as shifts
 from app.modules.users import service as users
 from app.rbac.policy import Reach
@@ -348,3 +349,42 @@ def etag(snapshot: dict[str, Any]) -> str:
     """A fingerprint of the content, quoted as HTTP wants it."""
     text = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return '"' + hashlib.sha256(text.encode()).hexdigest()[:32] + '"'
+
+
+def config(
+    conn: Connection, tenant_id: str, user_id: str, today: str | None = None
+) -> dict[str, Any]:
+    """The rules the signed-in person's days are judged by (today's, and the next
+    ones if already published), and their holidays around now."""
+    mine = employees.for_user(conn, tenant_id, user_id)
+    site_id = mine["home_site_id"] if mine else None
+    region_id = org.get_site(conn, tenant_id, site_id)["region_id"] if site_id else None
+    today = today or policy.today_for(conn, tenant_id, site_id)
+    book = policy.Book(conn, tenant_id)
+    holidays: list[RowMapping] = []
+    if mine:
+        day = date.fromisoformat(today)
+        holidays = shifts.holidays_for(
+            conn,
+            tenant_id,
+            mine,
+            (day - timedelta(days=DAYS_BACK)).isoformat(),
+            (day + timedelta(days=DAYS_AHEAD)).isoformat(),
+        )
+    upcoming = book.next_change(site_id, region_id, today)
+    return {
+        "schema": SCHEMA,
+        "policy": _applied(book.applied(site_id, region_id, today)),
+        "next": _applied(upcoming) if upcoming else None,
+        "holidays": [{"day": h["day"], "name": h["name"]} for h in holidays],
+    }
+
+
+def _applied(a: policy.Applied) -> dict[str, Any]:
+    return {
+        "policyId": a.policy_id,
+        "scope": a.scope,
+        "number": a.number,
+        "effectiveFrom": a.effective_from,
+        "rules": a.rules.model_dump(),
+    }
