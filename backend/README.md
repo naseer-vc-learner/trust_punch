@@ -233,6 +233,25 @@ Nothing is rostered in the past, overlapping shifts are refused (a night shift
 counts into the next morning), and "today" is the site's own date. Rostering
 needs the right over both the site and the person.
 
+## Attendance rules
+
+Rules are data, not code: grace, the normal day, overtime approval, break
+deductions, rounding, absence, half days (see `app/modules/policy/rules.py`;
+the defaults are what the demo app does).
+
+- `/v1/policies`: one rule set each for the company, a region or a site. A person
+  gets their home site's, else its region's, else the company's, else the defaults.
+- `PATCH /v1/policies/{id}` changes the **draft** only.
+  `POST /v1/policies/{id}/publish` (`{"effectiveFrom": "YYYY-MM-DD", "version": n}`)
+  puts it in force from today or later. Published versions never change.
+- `POST /v1/policies:simulate` (`{"rules": {...}, "from": ..., "to": ..., "siteId": ...}`)
+  shows which past days would have come out differently. It writes nothing.
+- `GET /v1/sync/config`: the rules and holidays that apply to the signed-in person.
+
+The maths is in `app/modules/policy/engine.py` and, for the phone, in
+`lib/src/connected/policy/day_rules.dart`. Both run the cases in
+`contracts/policy-cases/`: change one, change the other, and add a case.
+
 ## What a phone keeps (roster) and which phone is whose
 
 `GET /v1/sync/roster` gives the signed-in person one snapshot of what they may see:

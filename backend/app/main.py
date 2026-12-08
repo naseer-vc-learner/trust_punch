@@ -31,6 +31,7 @@ from app.modules.health.router import router as health_router
 from app.modules.jobs.router import router as jobs_router
 from app.modules.mfa.router import router as mfa_router
 from app.modules.org.router import router as org_router
+from app.modules.policy.router import router as policy_router
 from app.modules.privacy.router import router as privacy_router
 from app.modules.roles.router import router as roles_router
 from app.modules.shifts.router import router as shifts_router
@@ -78,6 +79,7 @@ def create_app() -> FastAPI:
     app.include_router(employees_router, prefix=V1)
     app.include_router(users_router, prefix=V1)
     app.include_router(shifts_router, prefix=V1)
+    app.include_router(policy_router, prefix=V1)
     app.include_router(sync_router, prefix=V1)
     app.include_router(privacy_router, prefix=V1)
     app.include_router(devices_router, prefix=V1)

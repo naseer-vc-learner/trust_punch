@@ -67,6 +67,7 @@ _ASSIGNMENT_COLUMNS: list[Any] = [
     T.c.name.label("template_name"),
     T.c.start_time,
     T.c.duration_minutes,
+    T.c.grace_minutes,
 ]
 
 

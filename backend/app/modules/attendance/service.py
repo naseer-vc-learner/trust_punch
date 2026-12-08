@@ -45,6 +45,17 @@ def open_session(conn: Connection, device: RowMapping, worker_id: str, day: str)
     return OpenSession(open=True, onThisPhone=phone == device["id"])
 
 
+def punches_of(
+    conn: Connection, tenant_id: str, person_ids: list[str], first_day: str, last_day: str
+) -> dict[tuple[str, str], list[RowMapping]]:
+    """Each of these people's standing punches, by (person, day)."""
+    found: dict[tuple[str, str], list[RowMapping]] = {}
+    if person_ids:
+        for row in repo.punches_of(conn, tenant_id, person_ids, first_day, last_day):
+            found.setdefault((row["person_id"], row["local_day"]), []).append(row)
+    return found
+
+
 class _Roster:
     """What one batch needs from the company's roster, looked up once."""
 

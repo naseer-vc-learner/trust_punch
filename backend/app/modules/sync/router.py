@@ -1,6 +1,7 @@
 """HTTP for keeping a phone's copy of the roster up to date.
 
     GET /v1/sync/roster     the roster snapshot, with an ETag
+    GET /v1/sync/config     the attendance rules and holidays that apply to you, with an ETag
 
 Send the ETag you were given back as `If-None-Match`: when nothing changed the
 answer is `304 Not Modified` with no body, so a phone can ask often and cheaply.
@@ -33,6 +34,14 @@ def _matches(header: str | None, tag: str) -> bool:
     return any(part.strip().removeprefix("W/") == wanted for part in header.split(","))
 
 
+def _answer(snapshot: dict[str, Any], if_none_match: str | None) -> Response:
+    tag = service.etag(snapshot)
+    headers = {**_HEADERS, "ETag": tag}
+    if _matches(if_none_match, tag):
+        return Response(status_code=304, headers=headers)
+    return JSONResponse({**snapshot, "generatedAt": svc.now()}, headers=headers)
+
+
 @router.get(
     "/sync/roster",
     response_model=dict[str, Any],
@@ -57,8 +66,19 @@ def roster(
         shifts_reach=reach("shifts.read"),
         jobs_reach=reach("jobs.read"),
     )
-    tag = service.etag(snapshot)
-    headers = {**_HEADERS, "ETag": tag}
-    if _matches(if_none_match, tag):
-        return Response(status_code=304, headers=headers)
-    return JSONResponse({**snapshot, "generatedAt": svc.now()}, headers=headers)
+    return _answer(snapshot, if_none_match)
+
+
+@router.get(
+    "/sync/config",
+    response_model=dict[str, Any],
+    responses={304: {"description": "Nothing changed since the ETag sent in If-None-Match"}},
+)
+def config(
+    access: Annotated[Access, require("sites.read")],
+    conn: Conn,
+    if_none_match: Annotated[str | None, Header()] = None,
+) -> Response:
+    principal = access.principal
+    snapshot = service.config(conn, principal.tenant_id, principal.user_id)
+    return _answer(snapshot, if_none_match)

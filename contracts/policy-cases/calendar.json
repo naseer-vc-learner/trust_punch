@@ -1,0 +1,85 @@
+{
+  "about": "Absence, days off, today, night shifts.",
+  "cases": [
+    {
+      "name": "no punches on a past working day",
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": []},
+      "expect": {"status": "absent"}
+    },
+    {
+      "name": "today, before the absence cut-off",
+      "rules": {"auto_absence": {"after_minutes": 120}},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "now": "10:59", "punches": []},
+      "expect": {"status": "pending"}
+    },
+    {
+      "name": "today, at the absence cut-off",
+      "rules": {"auto_absence": {"after_minutes": 120}},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "now": "11:00", "punches": []},
+      "expect": {"status": "absent"}
+    },
+    {
+      "name": "with no cut-off, today stays pending",
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "now": "23:00", "punches": []},
+      "expect": {"status": "pending"}
+    },
+    {
+      "name": "a weekly off",
+      "day": {"shift": null, "weeklyOff": true, "punches": []},
+      "expect": {"status": "weekly_off"}
+    },
+    {
+      "name": "a holiday wins over a weekly off, even if rostered",
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "weeklyOff": true, "holiday": true, "punches": []},
+      "expect": {"status": "holiday"}
+    },
+    {
+      "name": "nobody was expected",
+      "day": {"shift": null, "punches": []},
+      "expect": {"status": "not_scheduled"}
+    },
+    {
+      "name": "work on a holiday is never short or a half day",
+      "rules": {"half_day_below_minutes": 240},
+      "day": {"shift": null, "holiday": true, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "12:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "12:00", "workedMinutes": 180, "payableMinutes": 180}
+    },
+    {
+      "name": "work on a weekly off counted as overtime, not yet approved",
+      "rules": {"off_day_work_is_overtime": true},
+      "day": {"shift": null, "weeklyOff": true, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "12:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "12:00", "workedMinutes": 180, "payableMinutes": 0, "overtimeMinutes": 180, "flags": ["overtime"]}
+    },
+    {
+      "name": "work on a holiday counted as overtime, approved",
+      "rules": {"off_day_work_is_overtime": true},
+      "day": {"shift": null, "holiday": true, "approvedOvertimeMinutes": 180, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "12:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "12:00", "workedMinutes": 180, "payableMinutes": 180, "overtimeMinutes": 180, "flags": ["overtime"]}
+    },
+    {
+      "name": "still at work today",
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "now": "11:00", "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}]},
+      "expect": {"status": "in_progress", "firstIn": "09:00", "lastOut": null, "workedMinutes": 120, "payableMinutes": 120}
+    },
+    {
+      "name": "on a break today",
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "now": "12:30", "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "12:00", "site": "a"}]},
+      "expect": {"status": "in_progress", "firstIn": "09:00", "lastOut": null, "workedMinutes": 180, "payableMinutes": 180, "breakMinutes": 30}
+    },
+    {
+      "name": "checked out earlier today",
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "now": "18:00", "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "15:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "15:00", "workedMinutes": 360, "payableMinutes": 360, "earlyLeaveMinutes": 120, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "a night shift runs past midnight",
+      "day": {"shift": {"start": "22:00", "end": "30:00"}, "punches": [{"type": "checkIn", "at": "22:15", "site": "a"}, {"type": "checkOut", "at": "30:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "22:15", "lastOut": "30:00", "workedMinutes": 465, "payableMinutes": 465, "lateMinutes": 15, "flags": ["late", "short"]}
+    },
+    {
+      "name": "without a shift nobody is late or leaves early",
+      "day": {"shift": null, "punches": [{"type": "checkIn", "at": "11:00", "site": "a"}, {"type": "checkOut", "at": "19:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "11:00", "lastOut": "19:00", "workedMinutes": 480, "payableMinutes": 480}
+    }
+  ]
+}

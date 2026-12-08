@@ -13,6 +13,7 @@ import app.modules.employees.models
 import app.modules.jobs.models
 import app.modules.mfa.models
 import app.modules.org.models
+import app.modules.policy.models
 import app.modules.privacy.models
 import app.modules.roles.models
 import app.modules.shifts.models

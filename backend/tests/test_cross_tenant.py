@@ -26,6 +26,8 @@ from app.modules.devices import service as devices
 from app.modules.employees import service as employees
 from app.modules.jobs import service as jobs
 from app.modules.org import service as org
+from app.modules.policy import service as policy
+from app.modules.policy.rules import Rules
 from app.modules.privacy import service as privacy
 from app.modules.privacy.notices import NOTICES
 from app.modules.roles import service as roles
@@ -41,7 +43,7 @@ TABLES = (
     "regions sites geofences teams departments projects project_sites jobs agencies "
     "agency_documents employees employee_assignments users role_assignments shift_templates "
     "shift_assignments weekly_offs holidays devices consents face_templates user_mfa "
-    "sessions pair_codes"
+    "sessions pair_codes policies policy_versions"
 ).split()
 
 
@@ -115,6 +117,18 @@ def _world() -> dict[str, str]:
         ids["holiday_id"] = shifts.create_holiday(
             conn, T2, OPERATOR, site_id=None, day="2027-01-01", name="Their day"
         )["id"]
+        rules = policy.create(
+            conn, T2, OPERATOR, region_id=None, site_id=None, name="Their rules",
+            rules=Rules(grace_minutes=99),
+        )  # fmt: skip
+        ids["policy_id"] = rules["id"]
+        policy.publish(
+            conn, T2, OPERATOR, rules["id"], effective_from="2027-01-01", version=rules["version"]
+        )
+        # And a draft waiting, so a publish that got through would show.
+        policy.update(
+            conn, T2, OPERATOR, rules["id"], name=None, rules=Rules(grace_minutes=98), version=None
+        )
         code, _ = devices.new_pair_code(conn, T2, OPERATOR)
         ids["device_id"], ids["device_token"] = devices.pair_device(
             conn, code, "Their phone", "ios", "sweep"
@@ -260,6 +274,9 @@ def sweep(i: dict[str, str]) -> list[tuple[str, str, dict | None]]:
         ("POST", "/v1/devices/{device_id}/unblock", None),
         ("POST", "/v1/devices/{device_id}/bind", {"userId": i["user_id"]}),
         ("POST", "/v1/devices/{device_id}/unbind", None),
+        ("GET", "/v1/policies/{policy_id}", None),
+        ("PATCH", "/v1/policies/{policy_id}", {"name": "x"}),
+        ("POST", "/v1/policies/{policy_id}/publish", {"effectiveFrom": "2027-02-01", "version": 3}),
     ]
 
 
@@ -400,6 +417,18 @@ def test_naming_the_other_companys_ids_in_a_body_is_refused(root, theirs):
             },
         ),
         ("POST", f"/v1/devices/{ids['device_id']}/bind", {"userId": mine["my_user"]}),
+        ("POST", "/v1/policies", {"name": "x", "siteId": ids["site_id"]}),
+        ("POST", "/v1/policies", {"name": "x", "regionId": ids["region_id"]}),
+        (
+            "POST",
+            "/v1/policies:simulate",
+            {"siteId": ids["site_id"], "rules": {}, "from": "2026-01-01", "to": "2026-01-02"},
+        ),
+        (
+            "POST",
+            "/v1/policies:simulate",
+            {"regionId": ids["region_id"], "rules": {}, "from": "2026-01-01", "to": "2026-01-02"},
+        ),
     ]
     failures = []
     for method, url, body in refused:
@@ -417,13 +446,25 @@ def test_lists_do_not_show_the_other_company(root, theirs):
         "/v1/agencies", "/v1/agency-documents?withinDays=365", "/v1/employees", "/v1/users",
         "/v1/shifts", "/v1/shift-assignments", "/v1/weekly-offs", "/v1/holidays", "/v1/devices",
         "/v1/audit-events", "/v1/sync/roster", "/v1/privacy/notices", "/v1/tenant",
-        "/v1/roles",
+        "/v1/roles", "/v1/policies", "/v1/sync/config",
     ):  # fmt: skip
         r = client.get(path, headers=root)
         assert r.status_code == 200, (path, r.status_code)
         leaked = [i for i in ids if i in r.text]
         assert not leaked, (path, leaked)
         assert "Their " not in r.text and "T2" not in r.text, path
+
+
+def test_the_other_companys_rules_and_people_play_no_part_in_ours(root, theirs):
+    with engine().connect() as conn:
+        assert policy.Book(conn, T1).applied(None, None, "2027-06-01").scope == "default"
+        assert policy.Book(conn, T2).applied(None, None, "2027-06-01").scope == "company"
+    r = client.post(
+        "/v1/policies:simulate",
+        headers=root,
+        json={"rules": {}, "from": "2026-01-01", "to": "2026-01-02"},
+    )
+    assert r.status_code == 200 and r.json()["people"] == 0
 
 
 def test_the_privacy_service_itself_refuses_another_companys_consent(theirs):

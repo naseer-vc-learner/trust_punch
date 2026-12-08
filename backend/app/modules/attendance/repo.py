@@ -20,6 +20,20 @@ def day_rows(conn: Connection, tenant_id: str, worker_id: str, day: str) -> list
     )
 
 
+def punches_of(
+    conn: Connection, tenant_id: str, person_ids: list[str], first_day: str, last_day: str
+) -> list[RowMapping]:
+    """The standing punches of these people between two days, in time order."""
+    query = sa.text(
+        "SELECT person_id, local_day, type, at_utc, offset_minutes, site_id, auto,"
+        " corrected, clock_suspect FROM punches"
+        " WHERE tenant_id = :t AND person_id IN :p AND local_day >= :a AND local_day <= :b"
+        " AND superseded_by IS NULL ORDER BY at_utc, id"
+    ).bindparams(sa.bindparam("p", expanding=True))
+    values = {"t": tenant_id, "p": person_ids, "a": first_day, "b": last_day}
+    return list(conn.execute(query, values).mappings())
+
+
 def punch_identity(conn: Connection, punch_id: str) -> RowMapping | None:
     return (
         conn.execute(

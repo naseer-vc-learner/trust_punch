@@ -1,0 +1,141 @@
+{
+  "about": "One rule at a time.",
+  "cases": [
+    {
+      "name": "exactly the threshold does not start a paid break rule",
+      "rules": {"breaks": [{"after_worked_minutes": 360, "deduct_minutes": 15, "paid": true}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "12:00", "site": "a"}, {"type": "breakEnd", "at": "12:30", "site": "a"}, {"type": "checkOut", "at": "15:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "15:30", "workedMinutes": 360, "payableMinutes": 360, "breakMinutes": 30, "earlyLeaveMinutes": 90, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "a minute over the threshold does",
+      "rules": {"breaks": [{"after_worked_minutes": 360, "deduct_minutes": 15, "paid": true}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "12:00", "site": "a"}, {"type": "breakEnd", "at": "12:30", "site": "a"}, {"type": "checkOut", "at": "15:31", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "15:31", "workedMinutes": 376, "payableMinutes": 376, "breakMinutes": 30, "paidBreakMinutes": 15, "earlyLeaveMinutes": 89, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "a break that was not taken is deducted",
+      "rules": {"breaks": [{"after_worked_minutes": 360, "deduct_minutes": 30}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "17:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:00", "workedMinutes": 450, "payableMinutes": 450, "breakDeductedMinutes": 30, "flags": ["short"]}
+    },
+    {
+      "name": "a long enough punched break is not deducted again",
+      "rules": {"breaks": [{"after_worked_minutes": 360, "deduct_minutes": 30}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "12:00", "site": "a"}, {"type": "breakEnd", "at": "12:30", "site": "a"}, {"type": "checkOut", "at": "17:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:30", "workedMinutes": 480, "payableMinutes": 480, "breakMinutes": 30}
+    },
+    {
+      "name": "only the missing part of a short break is deducted",
+      "rules": {"breaks": [{"after_worked_minutes": 360, "deduct_minutes": 30}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "12:00", "site": "a"}, {"type": "breakEnd", "at": "12:10", "site": "a"}, {"type": "checkOut", "at": "17:10", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:10", "workedMinutes": 460, "payableMinutes": 460, "breakMinutes": 10, "breakDeductedMinutes": 20, "flags": ["short"]}
+    },
+    {
+      "name": "a deduction never takes the day below its threshold",
+      "rules": {"breaks": [{"after_worked_minutes": 360, "deduct_minutes": 30}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "15:05", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "15:05", "workedMinutes": 360, "payableMinutes": 360, "breakDeductedMinutes": 5, "earlyLeaveMinutes": 115, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "exactly the threshold deducts nothing",
+      "rules": {"breaks": [{"after_worked_minutes": 360, "deduct_minutes": 30}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "15:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "15:00", "workedMinutes": 360, "payableMinutes": 360, "earlyLeaveMinutes": 120, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "break rules do not add up: the biggest wins",
+      "rules": {"breaks": [{"after_worked_minutes": 360, "deduct_minutes": 30}, {"after_worked_minutes": 600, "deduct_minutes": 60}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "08:00", "site": "a"}, {"type": "checkOut", "at": "19:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "08:00", "lastOut": "19:00", "workedMinutes": 600, "payableMinutes": 480, "breakDeductedMinutes": 60, "overtimeMinutes": 120, "flags": ["overtime"]}
+    },
+    {
+      "name": "a paid break counts as work",
+      "rules": {"breaks": [{"after_worked_minutes": 0, "deduct_minutes": 15, "paid": true}]},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "breakStart", "at": "12:00", "site": "a"}, {"type": "breakEnd", "at": "12:30", "site": "a"}, {"type": "checkOut", "at": "17:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:30", "workedMinutes": 495, "payableMinutes": 480, "breakMinutes": 30, "paidBreakMinutes": 15, "overtimeMinutes": 15, "flags": ["overtime"]}
+    },
+    {
+      "name": "rounding to the nearest five goes down below half",
+      "rules": {"rounding": {"unit_minutes": 5, "mode": "nearest"}},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "17:02:29", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:02:29", "workedMinutes": 480, "payableMinutes": 480}
+    },
+    {
+      "name": "rounding to the nearest five goes up from half",
+      "rules": {"rounding": {"unit_minutes": 5, "mode": "nearest"}},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "17:02:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:02:30", "workedMinutes": 485, "payableMinutes": 480, "overtimeMinutes": 5, "flags": ["overtime"]}
+    },
+    {
+      "name": "rounding up",
+      "rules": {"rounding": {"unit_minutes": 5, "mode": "up"}},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "16:56", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "16:56", "workedMinutes": 480, "payableMinutes": 480, "earlyLeaveMinutes": 4, "flags": ["early_leave"]}
+    },
+    {
+      "name": "rounding down",
+      "rules": {"rounding": {"unit_minutes": 5, "mode": "down"}},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "16:59", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "16:59", "workedMinutes": 475, "payableMinutes": 475, "earlyLeaveMinutes": 1, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "leaving within the early-leave grace",
+      "rules": {"early_leave_grace_minutes": 15},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "16:45", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "16:45", "workedMinutes": 465, "payableMinutes": 465, "flags": ["short"]}
+    },
+    {
+      "name": "leaving before the early-leave grace",
+      "rules": {"early_leave_grace_minutes": 15},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "16:44", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "16:44", "workedMinutes": 464, "payableMinutes": 464, "earlyLeaveMinutes": 16, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "the shift's own grace wins over the rules",
+      "rules": {"grace_minutes": 30},
+      "day": {"shift": {"start": "09:00", "end": "17:00", "graceMinutes": 0}, "punches": [{"type": "checkIn", "at": "09:01", "site": "a"}, {"type": "checkOut", "at": "17:01", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:01", "lastOut": "17:01", "workedMinutes": 480, "payableMinutes": 480, "lateMinutes": 1, "flags": ["late"]}
+    },
+    {
+      "name": "the rules' grace applies when the shift has none",
+      "rules": {"grace_minutes": 30},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:25", "site": "a"}, {"type": "checkOut", "at": "17:25", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:25", "lastOut": "17:25", "workedMinutes": 480, "payableMinutes": 480}
+    },
+    {
+      "name": "under the half-day line",
+      "rules": {"half_day_below_minutes": 240},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "12:59", "site": "a"}]},
+      "expect": {"status": "half_day", "firstIn": "09:00", "lastOut": "12:59", "workedMinutes": 239, "payableMinutes": 239, "earlyLeaveMinutes": 241, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "on the half-day line is a full presence",
+      "rules": {"half_day_below_minutes": 240},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "13:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "13:00", "workedMinutes": 240, "payableMinutes": 240, "earlyLeaveMinutes": 240, "flags": ["early_leave", "short"]}
+    },
+    {
+      "name": "overtime that needs no approval is paid",
+      "rules": {"overtime": {"requires_approval": false}},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "19:00", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "19:00", "workedMinutes": 600, "payableMinutes": 600, "overtimeMinutes": 120, "flags": ["overtime"]}
+    },
+    {
+      "name": "only part of the overtime approved",
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "approvedOvertimeMinutes": 90, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "19:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "19:30", "workedMinutes": 630, "payableMinutes": 570, "overtimeMinutes": 150, "flags": ["overtime"]}
+    },
+    {
+      "name": "approving more than was worked pays only what was worked",
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "approvedOvertimeMinutes": 120, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "17:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "17:30", "workedMinutes": 510, "payableMinutes": 510, "overtimeMinutes": 30, "flags": ["overtime"]}
+    },
+    {
+      "name": "a longer normal day moves overtime and pay with it",
+      "rules": {"overtime": {"daily_threshold_minutes": 540}},
+      "day": {"shift": {"start": "09:00", "end": "17:00"}, "punches": [{"type": "checkIn", "at": "09:00", "site": "a"}, {"type": "checkOut", "at": "18:30", "site": "a"}]},
+      "expect": {"status": "present", "firstIn": "09:00", "lastOut": "18:30", "workedMinutes": 570, "payableMinutes": 540, "overtimeMinutes": 30, "flags": ["overtime"]}
+    }
+  ]
+}
