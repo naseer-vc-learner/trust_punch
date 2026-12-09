@@ -200,6 +200,14 @@ in the console; release builds collect nothing.
   is renewed one request at a time (the server treats a reused refresh token as
   theft); signing out wipes the tokens and the saved roster. With no
   `API_BASE_URL` the connected app opens straight on the punching screens.
+- **Days are worked out by a background worker.** `backend/app/worker.py`
+  runs jobs that `modules/outbox` queues in the same transaction as a punch
+  or a published rule; `modules/timesheets` writes `attendance_days` (also
+  the live board and the exception queue). A punch belongs to the day its
+  **session started** (`core/sessions.py`, `policy/sessions.py`; 12 h gap
+  = abandoned), so night shifts are one day. No worker running = days stop
+  updating. The connected app's "Today" and "To check" tabs and the worker's
+  "My last 7 days" read them (`connected/features/timesheets/`).
 - **Day maths exists three times and is held together by
   `contracts/policy-cases/`:** the server (`modules/policy/engine.py`), the
   connected app (`connected/policy/day_rules.dart`) and, for the default

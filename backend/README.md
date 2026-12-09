@@ -80,6 +80,7 @@ the phone cannot reach the Mac.
 .venv/bin/python -m app.cli unblock <device-id>
 .venv/bin/python -m app.cli report --day 2026-11-27
 .venv/bin/python -m app.cli migrate            # bring the database up to date
+.venv/bin/python -m app.cli recompute-days 2026-12-01 2026-12-07   # queue everyone's days again
 .venv/bin/python -m app.cli create-admin --username admin --display-name "Site Admin"
 .venv/bin/python -m app.cli disable-user <username>   # cut someone off at once
 .venv/bin/python -m app.cli enable-user <username>
@@ -252,6 +253,40 @@ The maths is in `app/modules/policy/engine.py` and, for the phone, in
 `lib/src/connected/policy/day_rules.dart`. Both run the cases in
 `contracts/policy-cases/`: change one, change the other, and add a case.
 
+## Days, the live board and the worker
+
+`attendance_days` holds one row per person per day, worked out from the punches,
+the roster and the rules in force that day (see "Attendance rules"). It is a result,
+not a source: it can always be rebuilt.
+
+**A background worker keeps it current, and must be running** or the days, the
+board and the queue stop moving (punches are still taken):
+
+```bash
+.venv/bin/python -m app.worker             # run it next to the server; Ctrl-C or SIGTERM stops it
+.venv/bin/python -m app.worker --once      # do what is due and exit (cron, tests)
+.venv/bin/python -m app.worker --interval 10
+```
+
+The server writes a job in the same transaction as the change that needs one (a punch
+stored, a rule published). The worker takes jobs, works the days out and deletes the
+job; one that fails is tried again after 30 s, 1, 2, 4... minutes and given up after 8
+tries. Every pass also queues each new day, so a rostered day nobody punched on becomes
+*absent*, and re-works days still moving (every 5 minutes). If the roster, a weekly off
+or a holiday changes for days that are already over, ask for them again with
+`recompute-days FROM TO`.
+
+**A punch belongs to the day its session started** (a night shift is one day). A
+session ends at a check-out the person made; after more than 12 hours with no punch it
+is treated as abandoned.
+
+- `GET /v1/attendance/days?from=&to=` (at most 93 days; `employeeId`, `siteId`, `status`,
+  `verified`, `withExceptions`): newest first. A worker sees their own days.
+- `GET /v1/attendance/live[?siteId=]`: on the clock, on break, finished, expected, absent.
+- `GET /v1/attendance/exceptions`: finished days with something to look at, not verified.
+- `POST /v1/attendance/days/{id}/verify` (`{"version": n, "note": "..."}`): not your own
+  day; a day that later works out differently is reopened.
+
 ## What a phone keeps (roster) and which phone is whose
 
 `GET /v1/sync/roster` gives the signed-in person one snapshot of what they may see:
@@ -327,7 +362,10 @@ migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 
                      0008 shift templates, assignments, weekly offs, holidays,
                      0009 a phone bound to one person,
                      0010 consent records and sealed face templates,
-                     0011 punches know the roster person and site
+                     0011 punches know the roster person and site,
+                     0012 attendance rule sets and their published versions,
+                     0013 the job list and the computed days
+app/worker.py        the background worker (python -m app.worker)
 ```
 
 Another module may import only a module's `service.py` or `deps.py`;

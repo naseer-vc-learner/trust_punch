@@ -8,6 +8,7 @@ import '../../sync/roster_sync.dart';
 import '../auth/messages.dart';
 import '../privacy/privacy_section.dart';
 import '../profile/profile_tab.dart';
+import '../timesheets/recent_days.dart';
 
 /// A staff member's home: today's shift and what is coming up (with accept and
 /// decline), the projects they work on, and the way into punching. Reads only
@@ -163,6 +164,12 @@ class _StaffHomeState extends State<StaffHome> {
               onPressed: widget.openPunching,
               icon: const Icon(Icons.fingerprint),
               label: const Text('Punch on this phone'),
+            ),
+            const SizedBox(height: 20),
+            RecentDaysCard(
+              api: widget.api,
+              session: widget.session,
+              today: today,
             ),
             const SizedBox(height: 20),
             Text('Coming up', style: Theme.of(context).textTheme.titleMedium),

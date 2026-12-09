@@ -6,6 +6,7 @@
     .venv/bin/python -m app.cli unblock <device-id>
     .venv/bin/python -m app.cli report [--day YYYY-MM-DD]
     .venv/bin/python -m app.cli migrate            # bring the database up to date
+    .venv/bin/python -m app.cli recompute-days FROM TO   # queue everyone's days (then run app.worker)
     .venv/bin/python -m app.cli create-admin --username <name> [--display-name "<name>"]
     .venv/bin/python -m app.cli disable-user <username>   # signs them out everywhere
     .venv/bin/python -m app.cli enable-user <username>
@@ -37,6 +38,7 @@ from app.modules.auth import service as auth
 from app.modules.devices import service as devices
 from app.modules.mfa import service as mfa
 from app.modules.roles import service as roles
+from app.modules.timesheets import service as timesheets
 from app.modules.users import service as users
 from app.rbac.permissions import ROLES
 
@@ -76,6 +78,23 @@ def _grant_role(username: str, role: str, scope_type: str, scope_id: str | None)
             print(f"Not granted: {e}", file=sys.stderr)
             return 1
     print(f"{user['username']} now holds {role} ({scope_type}{' ' + scope_id if scope_id else ''})")
+    return 0
+
+
+def _recompute_days(first: str, last: str) -> int:
+    try:
+        date.fromisoformat(first)
+        date.fromisoformat(last)
+    except ValueError:
+        print("Days are written YYYY-MM-DD", file=sys.stderr)
+        return 1
+    with engine().connect() as conn:
+        try:
+            timesheets.enqueue_range(conn, DEFAULT_TENANT_ID, first, last)
+        except Invalid as e:
+            print(f"Not queued: {e.detail}", file=sys.stderr)
+            return 1
+    print("Queued. Run:  .venv/bin/python -m app.worker --once")
     return 0
 
 
@@ -216,6 +235,9 @@ def main(argv: list[str] | None = None) -> int:
     pair.add_argument("--site-id", help="pair the phone for this site")
     sub.add_parser("devices")
     sub.add_parser("migrate")
+    recompute = sub.add_parser("recompute-days")
+    recompute.add_argument("first")
+    recompute.add_argument("last")
     for name in ("block", "unblock"):
         sub.add_parser(name).add_argument("device_id")
     report = sub.add_parser("report")
@@ -263,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "audit-head":
         return _audit_head()
 
+    if args.command == "recompute-days":
+        return _recompute_days(args.first, args.last)
     if args.command == "report":
         with engine().connect() as conn:
             rows = attendance.report_day(conn, DEFAULT_TENANT_ID, args.day)

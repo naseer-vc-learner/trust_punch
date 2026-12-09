@@ -256,6 +256,11 @@ class TestDayOneRoutesAreGated:
         ("GET", "/v1/employees/{employee_id}/face-templates"): "face.enroll",
         ("POST", "/v1/employees/{employee_id}/face-templates"): "face.enroll",
         ("DELETE", "/v1/employees/{employee_id}/face-templates"): "face.delete",
+        # Day 13
+        ("GET", "/v1/attendance/days"): "attendance.read",
+        ("GET", "/v1/attendance/live"): "attendance.live",
+        ("GET", "/v1/attendance/exceptions"): "attendance.verify",
+        ("POST", "/v1/attendance/days/{day_id}/verify"): "attendance.verify",
     }
 
     def test_each_route_needs_the_permission_it_should(self):
@@ -269,7 +274,7 @@ class TestDayOneRoutesAreGated:
             "/v1/tenant", "/v1/regions", "/v1/sites", "/v1/teams", "/v1/departments",
             "/v1/projects", "/v1/pair-codes", "/v1/employees", "/v1/agencies", "/v1/agency-documents",
             "/v1/users", "/v1/shifts", "/v1/shift-assignments", "/v1/weekly-offs", "/v1/holidays", "/v1/policies",
-            "/v1/sync",
+            "/v1/sync", "/v1/attendance/days", "/v1/attendance/live", "/v1/attendance/exceptions",
         )  # fmt: skip
         for r in route_access(create_app()):
             if r.path.startswith(prefixes) or r.path.startswith("/v1/devices/{"):

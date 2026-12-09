@@ -350,4 +350,111 @@ void main() {
       );
     });
   });
+
+  group('computed days, the board and the queue', () {
+    const dayJson = {
+      'id': 'd1',
+      'version': 3,
+      'employeeId': 'e1',
+      'code': 'E1',
+      'name': 'Asha',
+      'day': '2026-12-01',
+      'status': 'present',
+      'workedMinutes': 480,
+      'exceptions': ['missing_check_out'],
+    };
+
+    test(
+      'days: the dates, the filter and the token go out; items come back',
+      () async {
+        server.json = {
+          'items': [dayJson],
+          'nextCursor': null,
+        };
+        final days = await api.attendanceDays(
+          'tok',
+          from: '2026-11-25',
+          to: '2026-12-01',
+          siteId: 's1',
+        );
+        final r = server.seen.single;
+        expect((r.method, r.path), ('GET', '/v1/attendance/days'));
+        expect(r.query['from'], '2026-11-25');
+        expect(r.query['to'], '2026-12-01');
+        expect(r.query['siteId'], 's1');
+        expect(r.headers['authorization'], 'Bearer tok');
+        expect(days.single.workedMinutes, 480);
+        expect(days.single.exceptions, ['missing_check_out']);
+      },
+    );
+
+    test('days without a site filter send none', () async {
+      server.json = {'items': []};
+      await api.attendanceDays('tok', from: '2026-11-25', to: '2026-12-01');
+      expect(server.seen.single.query.containsKey('siteId'), isFalse);
+    });
+
+    test('the board and the queue', () async {
+      server.json = {
+        'day': '2026-12-01',
+        'counts': {'working': 1},
+        'people': [],
+      };
+      final board = await api.liveBoard('tok', siteId: 's1');
+      expect(server.seen.last.path, '/v1/attendance/live');
+      expect(server.seen.last.query['siteId'], 's1');
+      expect(board.count('working'), 1);
+
+      server.json = {
+        'items': [dayJson],
+      };
+      final queue = await api.attendanceExceptions('tok');
+      expect(server.seen.last.path, '/v1/attendance/exceptions');
+      expect(queue.single.id, 'd1');
+    });
+
+    test(
+      'verifying sends the version and the note, and names the day in the path',
+      () async {
+        server.json = dayJson;
+        await api.verifyDay('tok', 'd/1', version: 3, note: 'Rang him');
+        final r = server.seen.single;
+        expect(
+          (r.method, r.path),
+          ('POST', '/v1/attendance/days/d%2F1/verify'),
+        );
+        expect(r.body, {'version': 3, 'note': 'Rang him'});
+        server.seen.clear();
+        await api.verifyDay('tok', 'd1', version: 3);
+        expect(server.seen.single.body, {'version': 3});
+      },
+    );
+
+    test('refusals keep the server\'s code', () async {
+      server.status = 409;
+      server.json = {'detail': 'It was changed', 'code': 'version_conflict'};
+      await _expectProblem(
+        api.verifyDay('tok', 'd1', version: 1),
+        ServerProblem.other,
+        code: 'version_conflict',
+      );
+      server.status = 403;
+      server.json = {
+        'detail': 'You can\'t verify your own day',
+        'code': 'self_verification',
+      };
+      await _expectProblem(
+        api.verifyDay('tok', 'd1', version: 1),
+        ServerProblem.refused,
+        code: 'self_verification',
+      );
+      server.json = {'detail': 'You don\'t have permission for this'};
+      await _expectProblem(api.liveBoard('tok'), ServerProblem.refused);
+      server.status = 401;
+      await _expectProblem(
+        api.attendanceDays('tok', from: 'a', to: 'b'),
+        ServerProblem.signedOut,
+      );
+    });
+  });
 }

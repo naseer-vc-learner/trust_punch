@@ -12,12 +12,14 @@ Everything is the calling device's own company: its roster, its sites, its
 punches. Another company's phone cannot see or collide with any of it.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import Connection, RowMapping
 
+from app.core import sessions
 from app.modules.employees import service as employees
 from app.modules.org import service as org
+from app.modules.outbox import service as outbox
 
 from . import checks, repo
 from .schemas import OpenSession, PunchBatch, PunchIn, Rejected, UploadResult
@@ -39,7 +41,8 @@ def open_session(conn: Connection, device: RowMapping, worker_id: str, day: str)
     date. Only what has reached the server counts, and only this company's.
     """
     rows = repo.day_rows(conn, device["tenant_id"], worker_id, day)
-    _, phone = checks.session_phones(rows)
+    _, carried_phone = _carried(conn, device["tenant_id"], worker_id, day, rows)
+    _, phone = checks.session_phones(rows, carried_phone)
     if phone is None:
         return OpenSession(open=False, onThisPhone=False)
     return OpenSession(open=True, onThisPhone=phone == device["id"])
@@ -47,13 +50,33 @@ def open_session(conn: Connection, device: RowMapping, worker_id: str, day: str)
 
 def punches_of(
     conn: Connection, tenant_id: str, person_ids: list[str], first_day: str, last_day: str
-) -> dict[tuple[str, str], list[RowMapping]]:
-    """Each of these people's standing punches, by (person, day)."""
-    found: dict[tuple[str, str], list[RowMapping]] = {}
+) -> dict[str, list[RowMapping]]:
+    """Each of these people's standing punches made between two days, in time order."""
+    found: dict[str, list[RowMapping]] = {}
     if person_ids:
         for row in repo.punches_of(conn, tenant_id, person_ids, first_day, last_day):
-            found.setdefault((row["person_id"], row["local_day"]), []).append(row)
+            found.setdefault(row["person_id"], []).append(row)
     return found
+
+
+def _carried(
+    conn: Connection, tenant: str, worker_id: str, day: str, rows: list[RowMapping]
+) -> tuple[str, str | None]:
+    """How a day opens: (the state a session left open the evening before is in,
+    the phone holding it). A night shift's check-out is the first punch of the
+    next morning, so a day is not read alone."""
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    evening = repo.day_rows(conn, tenant, worker_id, before)
+    if not evening:
+        return "off", None
+    tail = evening[-1]
+    # Measured to the day's first punch, or to now when it has none yet.
+    until = datetime.fromisoformat(rows[0]["at_utc"]) if rows else _now()
+    gap = (until - datetime.fromisoformat(tail["at_utc"])).total_seconds()
+    state = sessions.carried(tail["type"], gap)
+    if state == "off":
+        return "off", None
+    return state, checks.session_phones(evening)[1]
 
 
 class _Roster:
@@ -132,6 +155,7 @@ def upload(conn: Connection, device: RowMapping, batch: PunchBatch) -> UploadRes
     duplicates: list[str] = []
     rejected: list[Rejected] = []
     days: set[tuple[str, str]] = set()
+    people: set[tuple[str, str]] = set()  # (employee, day) of what was stored
 
     # One writer at a time, so two phones sending the same day cannot interleave.
     conn.exec_driver_sql("BEGIN IMMEDIATE")
@@ -214,16 +238,26 @@ def upload(conn: Connection, device: RowMapping, batch: PunchBatch) -> UploadRes
                 repo.supersede(conn, tenant, str(p.replaces), pid)
             accepted.append(pid)
             days.add((p.workerId, local_day))
+            # A day's results are worked out again afterwards, by the worker.
+            if person is not None:
+                people.add((person["id"], local_day))
 
         # The day as the company now holds it, from every phone: a punch that
         # breaks the sequence is flagged (e.g. checked in on two phones).
-        for worker_id, day in days:
+        # Also the morning after: what is open tonight decides how it starts.
+        recheck = days | {
+            (w, (date.fromisoformat(d) + timedelta(days=1)).isoformat()) for w, d in days
+        }
+        for worker_id, day in sorted(recheck):
             rows = repo.day_rows(conn, tenant, worker_id, day)
+            if not rows:
+                continue
             marks: dict[int, list[str]] = {}
-            bad = checks.first_out_of_order([r["type"] for r in rows])
+            carry, carried_phone = _carried(conn, tenant, worker_id, day, rows)
+            bad = checks.first_out_of_order([r["type"] for r in rows], carry)
             if bad is not None:
                 marks.setdefault(bad, []).append(checks.OUT_OF_ORDER)
-            other, _ = checks.session_phones(rows)
+            other, _ = checks.session_phones(rows, carried_phone)
             for i in other:
                 marks.setdefault(i, []).append(checks.OTHER_PHONE)
             # Read the day afresh each time: a gap that a later piece filled in
@@ -236,6 +270,10 @@ def upload(conn: Connection, device: RowMapping, batch: PunchBatch) -> UploadRes
                     merged = checks.add_flag(merged, flag)
                 if merged != row["flags"]:
                     repo.set_flags(conn, row["id"], merged)
+        for employee_id, (first, last) in outbox.employees_touched(people).items():
+            before = (date.fromisoformat(first) - timedelta(days=1)).isoformat()
+            after = (date.fromisoformat(last) + timedelta(days=1)).isoformat()
+            outbox.enqueue_employee(conn, tenant, employee_id, before, after)
         conn.commit()
     except Exception:
         conn.rollback()

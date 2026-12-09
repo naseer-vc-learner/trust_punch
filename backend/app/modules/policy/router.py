@@ -25,7 +25,6 @@ from app.core.actor import By
 from app.core.db import Conn
 from app.core.domain import Invalid, NotFound
 from app.core.schemas import Day, Name, Page, Strict
-from app.modules.employees import service as employees
 from app.modules.org import service as org
 from app.modules.roles.deps import Access, require
 from app.rbac.policy import Reach, Resource
@@ -328,33 +327,15 @@ def simulate(
     tenant_id = _tenant(access)
     days = service.check_range(conn, tenant_id, body.siteId, body.first, body.last)
     # The people whose home is in that place (those who have left since too).
-    reach = (
-        Reach(regions=frozenset({body.regionId}))
-        if body.regionId is not None
-        else Reach(tenant=True)
+    people = service.people_in_scope(
+        conn,
+        tenant_id,
+        access.principal.user_id,
+        region_id=body.regionId,
+        site_id=body.siteId,
+        status=None,
+        limit=service.MAX_SIMULATE_PERSON_DAYS // days,
     )
-    people: list[RowMapping] = []
-    cursor: str | None = None
-    while True:
-        rows, cursor = employees.list_employees(
-            conn,
-            tenant_id,
-            reach,
-            access.principal.user_id,
-            site_id=body.siteId,
-            team_id=None,
-            agency_id=None,
-            kind=None,
-            status=None,
-            search=None,
-            limit=pagination.MAX_LIMIT,
-            cursor=cursor,
-        )
-        people += rows
-        if len(people) * days > service.MAX_SIMULATE_PERSON_DAYS:
-            raise Invalid("That is too much to try at once; fewer days, or one site")
-        if cursor is None:
-            break
     result: dict[str, Any] = service.simulate(
         conn,
         tenant_id,

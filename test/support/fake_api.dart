@@ -250,6 +250,84 @@ class FakeApi extends ServerApi {
     rosterEtag = '"v${++_n}"';
   }
 
+  // ---- computed days, the live board, the exception queue
+  List<AttendanceDay> days = [];
+  LiveBoard board = const LiveBoard(day: '2026-12-01', counts: {}, people: []);
+  List<AttendanceDay> exceptions = [];
+  final verifications = <String>[]; // "id:version:note"
+  String? verifyRefusal; // the server's code to refuse a verification with
+  bool boardRefused = false;
+  bool daysUnreachable = false; // only the days call fails
+  int dayCalls = 0;
+  int boardCalls = 0;
+
+  @override
+  Future<List<AttendanceDay>> attendanceDays(
+    String accessToken, {
+    required String from,
+    required String to,
+    String? siteId,
+  }) async {
+    _guard();
+    dayCalls++;
+    _who(accessToken);
+    if (daysUnreachable) {
+      throw const ServerException(ServerProblem.unreachable, 'Not reachable');
+    }
+    return [
+      for (final d in days)
+        if (d.day.compareTo(from) >= 0 && d.day.compareTo(to) <= 0) d,
+    ];
+  }
+
+  @override
+  Future<LiveBoard> liveBoard(String accessToken, {String? siteId}) async {
+    _guard();
+    boardCalls++;
+    _who(accessToken);
+    if (boardRefused) {
+      throw const ServerException(
+        ServerProblem.refused,
+        'You don\'t have permission for this',
+      );
+    }
+    return board;
+  }
+
+  @override
+  Future<List<AttendanceDay>> attendanceExceptions(String accessToken) async {
+    _guard();
+    _who(accessToken);
+    return [...exceptions];
+  }
+
+  @override
+  Future<AttendanceDay> verifyDay(
+    String accessToken,
+    String dayId, {
+    required int version,
+    String? note,
+  }) async {
+    _guard();
+    _who(accessToken);
+    verifications.add('$dayId:$version:${note ?? ''}');
+    final code = verifyRefusal;
+    if (code != null) {
+      throw ServerException(
+        code == 'self_verification'
+            ? ServerProblem.refused
+            : ServerProblem.other,
+        code == 'self_verification'
+            ? 'You can\'t verify your own day'
+            : 'It was changed by someone else',
+        code: code,
+      );
+    }
+    final day = exceptions.firstWhere((d) => d.id == dayId);
+    exceptions.removeWhere((d) => d.id == dayId);
+    return day;
+  }
+
   @override
   Future<ServerMeta> meta() async {
     _guard();

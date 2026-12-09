@@ -43,7 +43,7 @@ TABLES = (
     "regions sites geofences teams departments projects project_sites jobs agencies "
     "agency_documents employees employee_assignments users role_assignments shift_templates "
     "shift_assignments weekly_offs holidays devices consents face_templates user_mfa "
-    "sessions pair_codes policies policy_versions"
+    "sessions pair_codes policies policy_versions attendance_days day_sweeps outbox_jobs"
 ).split()
 
 
@@ -128,6 +128,16 @@ def _world() -> dict[str, str]:
         # And a draft waiting, so a publish that got through would show.
         policy.update(
             conn, T2, OPERATOR, rules["id"], name=None, rules=Rules(grace_minutes=98), version=None
+        )
+        ids["day_id"] = "t2-day"
+        conn.exec_driver_sql(
+            "INSERT INTO attendance_days (id, tenant_id, employee_id, day, status, worked_minutes,"
+            " payable_minutes, overtime_minutes, late_minutes, early_leave_minutes,"
+            " break_deducted_minutes, punch_count, state, flags, exceptions, rules_scope,"
+            " computed_at, site_id, team_id)"
+            " VALUES ('t2-day', 't2', ?, '2026-01-05', 'present', 480, 480, 0, 0, 0, 0, 2, 'off',"
+            " 'missing_check_out', 'missing_check_out', 'default', 'x', ?, ?)",
+            (person["id"], site["id"], ids["team_id"]),
         )
         code, _ = devices.new_pair_code(conn, T2, OPERATOR)
         ids["device_id"], ids["device_token"] = devices.pair_device(
@@ -277,6 +287,7 @@ def sweep(i: dict[str, str]) -> list[tuple[str, str, dict | None]]:
         ("GET", "/v1/policies/{policy_id}", None),
         ("PATCH", "/v1/policies/{policy_id}", {"name": "x"}),
         ("POST", "/v1/policies/{policy_id}/publish", {"effectiveFrom": "2027-02-01", "version": 3}),
+        ("POST", "/v1/attendance/days/{day_id}/verify", {"version": 1, "note": "x"}),
     ]
 
 
@@ -446,7 +457,8 @@ def test_lists_do_not_show_the_other_company(root, theirs):
         "/v1/agencies", "/v1/agency-documents?withinDays=365", "/v1/employees", "/v1/users",
         "/v1/shifts", "/v1/shift-assignments", "/v1/weekly-offs", "/v1/holidays", "/v1/devices",
         "/v1/audit-events", "/v1/sync/roster", "/v1/privacy/notices", "/v1/tenant",
-        "/v1/roles", "/v1/policies", "/v1/sync/config",
+        "/v1/roles", "/v1/policies", "/v1/sync/config", "/v1/attendance/live",
+        "/v1/attendance/exceptions", "/v1/attendance/days?from=2026-01-01&to=2026-01-31",
     ):  # fmt: skip
         r = client.get(path, headers=root)
         assert r.status_code == 200, (path, r.status_code)

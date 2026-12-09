@@ -472,10 +472,10 @@ A person can hold several role assignments, each with its own scope. Example: a 
 | POST | `/v1/punches:batch` | Upload up to 500 punches; idempotent by id; roster identity, device binding; returns per-punch flags | device token | Built → D-11 |
 | GET | `/v1/devices/me/open-session?workerId=` | Is this worker on the clock somewhere (this company) | device token | Built → D-11 |
 | GET | `/v1/punches` | Punches by employee / site / day range | `attendance.read` | D-11 |
-| GET | `/v1/attendance/days` | Computed day records (worked, break, travel, late, early, OT, flags) | `attendance.read` | D-13 |
-| GET | `/v1/attendance/live` | Live board: on site, on break, late, absent, at another site | `attendance.live` | D-13 |
-| GET | `/v1/attendance/exceptions` | Exception queue (flags, missing punches, overrides) | `attendance.verify` | D-13 |
-| POST | `/v1/attendance/days/{id}/verify` | Supervisor confirms or flags a day | `attendance.verify` | D-13 |
+| GET | `/v1/attendance/days` | Computed day records (worked, break, travel, late, early, OT, flags) | `attendance.read` | Built → D-13 |
+| GET | `/v1/attendance/live` | Live board: on site, on break, late, absent, at another site | `attendance.live` | Built → D-13 |
+| GET | `/v1/attendance/exceptions` | Exception queue (flags, missing punches, overrides) | `attendance.verify` | Built → D-13 |
+| POST | `/v1/attendance/days/{id}/verify` | Supervisor confirms or flags a day | `attendance.verify` | Built → D-13 |
 | CRUD | `/v1/kiosks` | Register (returns pairing code), rename, revoke | `kiosks.manage` | D-16 |
 | GET | `/v1/kiosks/self/allowlist` | Site roster + encrypted templates for this kiosk (ETag) | kiosk | D-16 |
 | POST | `/v1/kiosks/self/overrides` | Manual punch at kiosk: admin PIN + reason; raises an alert | kiosk + `kiosks.override` | D-16 |
@@ -1867,7 +1867,7 @@ Start Day 12 only after it says MERGED.
 
 **Honest limits**
 - **Nothing is judged and stored yet.** Day results (with the policy version) are Day 13's `attendance_days`; today the engine runs in simulate only. Until then, changing a weekly off or holiday still changes how past days read.
-- **A night shift is split at midnight** in simulate: punches are grouped by their own calendar day, so a night worker shows a missing check-out. The engine handles times past 24:00 (tested); joining the two halves is Day 13's work, and **must be done before night shifts are paid from this**.
+- **A night shift is split at midnight** in simulate: punches are grouped by their own calendar day, so a night worker shows a missing check-out. *(Fixed on Day 13: a punch belongs to the day its session started.)*
 - **No overtime approvals on the server yet,** so simulate's "payable" leaves out overtime wherever approval is required.
 - **A rule set can't be removed** once published, only replaced: a site that should follow the company again has to publish the same rules.
 - Simulate uses each person's **current** home site and team, not where they were then.
@@ -1919,29 +1919,94 @@ Start Day 13 only after it says MERGED.
 
 ### Day 13 — Timesheets, live board, exception queue
 
-**Build**
-- `attendance_days`: recomputed on every punch, correction or policy publish, via the outbox worker.
-- `GET /v1/attendance/days`, `/live`, `/exceptions`, `POST .../verify`.
-- **Worker process:** `python -m app.worker` (outbox loop with retries).
-- **App:**
-  - Supervisor live board and exception queue.
-  - Staff dashboard (prototype: today's status, hours, recent punches).
+**Built** (written and verified; you run the commands below):
+
+*Night shifts first, because everything else depends on them* (`app/core/sessions.py`, `policy/sessions.py`)
+- **A punch belongs to the day its session started.** A night worker who checks in at 22:00 and out at 06:00 worked one shift, on the first day. A session ends at a check-out the person made; the phone's own automatic check-outs (moving place) do not end it; more than **12 hours with no punch** means the session was abandoned and the next punch starts a new one.
+- The same rule now decides what is "out of order" on upload and what `open-session` answers, so the morning check-out of a night shift is no longer flagged, while a check-out with nothing open, or one 26 hours after the check-in, still is.
+- Simulate (Day 12) uses it too, which removes Day 12's "night shifts are split at midnight" limit.
+
+*The job list and the worker* (`app/modules/outbox/`, `app/worker.py`, migration 0013)
+- **Jobs are written in the same transaction as the change that needs them** (a punch stored, a rule published), so a crash can't lose one and a change can't commit without one. Punches of the same person that arrive before the worker runs share one job.
+- `python -m app.worker` claims due jobs, runs them, deletes them. A job that fails comes back after **30 s, 1, 2, 4... minutes (an hour at most)** and is **given up after 8 tries** (and counted). Only the *kind* of error is stored, never its message (it could name a person). A worker that dies holding a job loses it after 10 minutes. Several workers are safe. `--once` does what is due and exits; `--interval` sets the pause (default 5 s); SIGTERM stops it cleanly.
+- Every pass also does housekeeping: queues the company for each new day (so a rostered day nobody punched on becomes *absent* instead of having no record), catches up after the worker was down (up to 31 days), and re-works days still moving (someone working, or a shift not started) every 5 minutes so hours keep counting and "pending" turns into "absent" at the right time.
+
+*Computed days* (`app/modules/timesheets/`)
+- **`attendance_days`:** one row per person per day: status, worked / payable / overtime / late / early-leave / break-deducted minutes, first in and last out, how many punches, whether they are working or on break now, where, the day's flags, **which rule set and version judged it**, and who verified it. It is a result, rebuilt from punches + roster + rules, and rebuilt whenever one of them changes: a punch or correction arriving (a correction is an upload that names the punch it replaces), a rule published for today, or `python -m app.cli recompute-days FROM TO`.
+- `GET /v1/attendance/days?from&to` (at most 93 days; filters `employeeId`, `siteId`, `status`, `verified`, `withExceptions`; newest first, paged). `attendance.read`: a worker sees their own, a team lead their team's, a site admin their site's.
+- `GET /v1/attendance/live` (`attendance.live`, optional `siteId`, at most 2,000 people): on the clock, on break, finished, expected and not in, absent, and a session still running from last evening.
+- `GET /v1/attendance/exceptions` (`attendance.verify`): **finished** days with something worth a look and nobody has verified: no check-out, an automatic check-out, a suspect clock, absent, or any finding the server put on a punch (far from the place, another phone, rooted phone, faked location, close face match...). Late, early leave, overtime and short days are facts about a day, not problems with it, so they are not in the queue.
+- `POST /v1/attendance/days/{id}/verify` (`{version, note?}`): only a finished day, once, **never your own** (403 `self_verification`), a stale version is refused. **A verified day that is later worked out to a different result is reopened** (verification removed, `reopenedAt` set, audit event), so a verification never vouches for numbers that have moved.
+- A row is **filed under the person's site and team as they were when it was last worked out**; reach is checked on that. All four routes are in the cross-company sweep and the permission matrix.
+
+*Phone (connected app only; the demo is unchanged)*
+- **Worker home:** "My last 7 days" (status, hours, late) from the server, with a retry when offline.
+- **Supervisor, manager and admin homes:** a **Today** tab (counts and the people under each heading, pull to refresh) and a **To check** tab (each day with its reasons in plain words, "Mark as checked" with an optional note). Each tab appears only if the person's permissions include it (`attendance.live`, `attendance.verify`); the server decides every request anyway.
+
+*Tests:* backend **1886**; Flutter **387** (4 skipped) plus the real-server tests, which now include a worker reading their own days produced by the worker process and being refused the board, the queue and verifying. I broke the code on purpose in **26** ways (session gap boundary, automatic check-outs ending a session, carry-over, reopening, self-verification, team and own-record filters, retry back-off, the 8-try limit, error text kept, publish not queuing, upload not queuing, verifying a running day, yesterday on the board, empty days written, nothing flagged, widening a job a worker already holds; on the phone: both tabs' permission checks, stale version, list not updated, conflict not reloading, notes untrimmed, wrong week, wrong dates, wrong minutes): **4 were missed at first** (a site move after midnight, yesterday's finished day on the board, a running job being widened, and the client's date order) and now have tests that catch them.
+
+**Differences from the plan**
+- **No "recomputed on every correction" code of its own:** a correction already reaches the server as a punch that replaces another, so it takes the punch's path.
+- **The phone doesn't download `/v1/sync/config` yet** (as Day 12 said it would): the staff dashboard shows what the *server* worked out, so it needs no rules on the phone. The Dart rule maths is still unused by a screen.
+- **The staff dashboard is the last 7 days, not "recent punches"**; punch photos and times per day come with the reports on Day 18.
+- The queue also lists **absent** days (the plan said flags and missing punches).
+
+**Honest limits**
+- **Nothing updates unless the worker runs.** The server takes punches without it, but days, the board and the queue stop moving. Start `python -m app.worker` next to the server (the README says how).
+- **Days lag a few seconds** behind a punch (the worker's pause), up to 5 minutes for running hours.
+- **A shift that runs more than 12 hours with no punch in between is treated as abandoned** (the long gap splits it). Fine for a gap between check-in and a first break punch; not for a 14-hour stretch with nothing in it.
+- **Changing a roster, weekly off or holiday does not requeue days that are already over.** Today's and running days refresh within 5 minutes; for older ones run `recompute-days`.
+- **Moving a person to another site doesn't rewrite the days already filed**; their old site's managers keep seeing those days.
+- **Overtime approval is Day 14:** until then `payable` leaves out overtime wherever approval is required, as in simulate.
+- **The new day's records are made on the company's clock:** a site in a time zone ahead of the company's gets its "not in yet" rows some hours late.
+- A day's **verifier is shown as an id**, not a name, until the people list reaches the phone's day screens.
+- **Manager L1 (region) can read the board but not verify**, as in the permission matrix since Day 4; their phone shows only the Today tab.
+- The staff card needs the server (it is the server's reckoning); offline it says so and offers a retry.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-13-timesheets-live
-cd backend && .venv/bin/python -m app.worker --once && .venv/bin/pytest -q && cd ..
-flutter test
+cd ~/Developer/work/trust_punch
+git branch --show-current                                      # expect: day-13-timesheets-live
+bash tool/check_demo_isolation.sh && dart analyze lib test && flutter test    # expect: 387 passed, 4 skipped
+cd backend
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1886 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day13 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0013 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+.venv/bin/python -m app.worker --once                          # works out any days now; prints what it did
+cd ..
 ```
 
-**Conclusion:** payroll-ready daily timesheets exist on the server; supervisors see the live state and work the exceptions.
+To try it with the server running: start the worker in a second terminal (`cd backend && .venv/bin/python -m app.worker`), punch on the phone, and within a few seconds the day appears under "My last 7 days" for that worker and under **Today** for a supervisor.
+
+**Conclusion:** every person's day is worked out on the server, with night shifts joined, the rule version recorded, and the live state and the days that need a look in front of the people who look after them; a verification never outlives a change.
 
 ```bash
-git add backend/app/modules/attendance backend/app/worker backend/migrations/versions backend/tests lib/src/connected test/ docs/openapi.json
+git add backend/app backend/migrations backend/tests backend/README.md lib/src/connected test/ \
+        docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ CLAUDE.md
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
 git commit -m "feat(attendance): computed day records, live board, exception queue, outbox worker"
-git push -u origin day-13-timesheets-live && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git push -u origin day-13-timesheets-live
+gh pr create --base main --title "feat(attendance): computed day records, live board, exception queue, outbox worker" \
+  --body "Day 13: night shifts joined into one session; attendance_days kept current by a background worker; live board, exception queue and verification; phone screens for them. See docs/CONNECTED_PLATFORM_PLAN.md."
+gh pr checks --watch
 ```
+
+**Then, only when every required check shows pass:**
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Start Day 14 only after it says MERGED.
+
+---
 
 ### Day 14 — Corrections and overtime approvals (multi-level)
 

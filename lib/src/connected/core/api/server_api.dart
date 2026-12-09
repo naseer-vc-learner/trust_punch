@@ -597,4 +597,67 @@ class ServerApi {
     if (status != 200 && status != 201) _failSession(status, json);
     return FaceStatus.fromJson(json);
   }
+
+  // ----------------------------------------------- computed days and boards
+
+  /// A person's days between two days (`YYYY-MM-DD`, both included, at most
+  /// 93), newest first. Only what the signed-in person's role reaches: a
+  /// worker gets their own.
+  Future<List<AttendanceDay>> attendanceDays(
+    String accessToken, {
+    required String from,
+    required String to,
+    String? siteId,
+  }) async {
+    final (status, json) = await _request(
+      'GET',
+      '/v1/attendance/days',
+      token: accessToken,
+      query: {'from': from, 'to': to, 'limit': '200', 'siteId': ?siteId},
+    );
+    if (status != 200) _failSession(status, json);
+    return [for (final j in _items(json)) AttendanceDay.fromJson(j)];
+  }
+
+  /// Today: who is on the clock, on break, finished, or expected and not in.
+  Future<LiveBoard> liveBoard(String accessToken, {String? siteId}) async {
+    final (status, json) = await _request(
+      'GET',
+      '/v1/attendance/live',
+      token: accessToken,
+      query: {'siteId': ?siteId},
+    );
+    if (status != 200) _failSession(status, json);
+    return LiveBoard.fromJson(json);
+  }
+
+  /// Finished days with something to look at that nobody has verified.
+  Future<List<AttendanceDay>> attendanceExceptions(String accessToken) async {
+    final (status, json) = await _request(
+      'GET',
+      '/v1/attendance/exceptions',
+      token: accessToken,
+      query: {'limit': '100'},
+    );
+    if (status != 200) _failSession(status, json);
+    return [for (final j in _items(json)) AttendanceDay.fromJson(j)];
+  }
+
+  /// Says "I looked at this day". [version] is the one read with the day; if
+  /// the day changed since, the server answers `version_conflict`.
+  Future<AttendanceDay> verifyDay(
+    String accessToken,
+    String dayId, {
+    required int version,
+    String? note,
+  }) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/attendance/days/${Uri.encodeComponent(dayId)}/verify',
+      token: accessToken,
+      body: {'version': version, 'note': ?note},
+    );
+    if (status != 200) _failSession(status, json);
+    return AttendanceDay.fromJson(json);
+  }
 }
