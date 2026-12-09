@@ -60,13 +60,15 @@ def location_flags(
     return flags
 
 
-def first_out_of_order(types: Sequence[str]) -> int | None:
+def first_out_of_order(types: Sequence[str], start: str = "off") -> int | None:
     """Index of the first punch that breaks the day's sequence, or None.
 
     The same rule as the app's ``validDay``: in → (break start → break
     end)* → out, any number of times; a break may be closed by a check-out.
+    [start] is the state the day opens in: a night shift's check-out comes
+    first thing the next morning, with the session still open from yesterday.
     """
-    state = "off"
+    state = start
     for i, t in enumerate(types):
         if t == "checkIn":
             if state != "off":
@@ -87,7 +89,7 @@ def first_out_of_order(types: Sequence[str]) -> int | None:
     return None
 
 
-def session_phones(rows) -> tuple[list[int], str | None]:
+def session_phones(rows, carried_phone: str | None = None) -> tuple[list[int], str | None]:
     """Walks one worker's day (time order, replaced punches left out).
 
     A session runs from a check-in to the next check-out the worker made;
@@ -95,9 +97,10 @@ def session_phones(rows) -> tuple[list[int], str | None]:
     end it. Returns the indexes of punches made on a different phone than
     the one the session started on, and the phone holding a session still
     open at the end of the day so far (None when checked out).
+    [carried_phone] holds a session still open from the evening before.
     """
     other: list[int] = []
-    phone: str | None = None
+    phone: str | None = carried_phone
     for i, r in enumerate(rows):
         made_by_worker = not (r["auto"] or r["corrected"])
         if made_by_worker:
@@ -107,7 +110,7 @@ def session_phones(rows) -> tuple[list[int], str | None]:
                 other.append(i)
         if r["type"] == "checkOut" and not r["auto"]:
             phone = None
-    open_on = phone if rows and rows[-1]["type"] != "checkOut" else None
+    open_on = phone if not rows or rows[-1]["type"] != "checkOut" else None
     return other, open_on
 
 

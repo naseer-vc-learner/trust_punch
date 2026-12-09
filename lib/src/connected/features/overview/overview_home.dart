@@ -7,6 +7,8 @@ import '../../rbac/permissions.dart';
 import '../../sync/roster_sync.dart';
 import '../privacy/privacy_section.dart';
 import '../profile/profile_tab.dart';
+import '../timesheets/exception_queue.dart';
+import '../timesheets/live_board.dart';
 
 /// The home for everyone above staff, for now: what the roster says about the
 /// places and people they look after, and the way into punching. The tools
@@ -43,37 +45,71 @@ class OverviewHome extends StatefulWidget {
 class _OverviewHomeState extends State<OverviewHome> {
   int _tab = 0;
 
+  /// The tabs this person's permissions give them, in order. The server still
+  /// decides every request; this only hides what would be refused.
+  List<String> _tabs(List<String> permissions) => [
+    'overview',
+    if (permissions.contains('attendance.live')) 'live',
+    if (permissions.contains('attendance.verify')) 'check',
+    'profile',
+  ];
+
   @override
   Widget build(BuildContext context) {
     final me = widget.session.me;
     final top = topRole(me?.roles ?? const []);
+    final tabs = _tabs(me?.permissions ?? const []);
+    final current = tabs[_tab.clamp(0, tabs.length - 1)];
     return Scaffold(
-      appBar: AppBar(title: Text(_tab == 0 ? widget.heading : 'Profile')),
-      body: _tab == 0
-          ? ListenableBuilder(
-              listenable: widget.rosterSync,
-              builder: (context, _) => _overview(context, me?.displayName, top),
-            )
-          : ProfileTab(
-              session: widget.session,
-              rosterSync: widget.rosterSync,
-              api: widget.api,
-              enrollFace: widget.enrollFace,
-            ),
+      appBar: AppBar(
+        title: Text(switch (current) {
+          'overview' => widget.heading,
+          'live' => 'Today',
+          'check' => 'To check',
+          _ => 'Profile',
+        }),
+      ),
+      body: switch (current) {
+        'overview' => ListenableBuilder(
+          listenable: widget.rosterSync,
+          builder: (context, _) => _overview(context, me?.displayName, top),
+        ),
+        'live' => LiveBoardView(api: widget.api, session: widget.session),
+        'check' => ExceptionQueue(api: widget.api, session: widget.session),
+        _ => ProfileTab(
+          session: widget.session,
+          rosterSync: widget.rosterSync,
+          api: widget.api,
+          enrollFace: widget.enrollFace,
+        ),
+      },
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
+        selectedIndex: _tab.clamp(0, tabs.length - 1),
         onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
-            label: 'Overview',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person),
-            label: 'Profile',
-          ),
+        destinations: [
+          for (final t in tabs)
+            switch (t) {
+              'overview' => const NavigationDestination(
+                icon: Icon(Icons.dashboard_outlined),
+                selectedIcon: Icon(Icons.dashboard),
+                label: 'Overview',
+              ),
+              'live' => const NavigationDestination(
+                icon: Icon(Icons.groups_outlined),
+                selectedIcon: Icon(Icons.groups),
+                label: 'Today',
+              ),
+              'check' => const NavigationDestination(
+                icon: Icon(Icons.fact_check_outlined),
+                selectedIcon: Icon(Icons.fact_check),
+                label: 'To check',
+              ),
+              _ => const NavigationDestination(
+                icon: Icon(Icons.person_outline),
+                selectedIcon: Icon(Icons.person),
+                label: 'Profile',
+              ),
+            },
         ],
       ),
     );

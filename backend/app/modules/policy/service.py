@@ -19,20 +19,25 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import Connection, RowMapping
 
-from app.core import svc
+from app.core import pagination, svc
 from app.core.actor import By
 from app.core.domain import Conflict, Invalid, NotFound, VersionConflict
 from app.core.ids import new_id
+from app.core.sessions import MAX_GAP_S
 from app.modules.attendance import service as attendance
 from app.modules.audit import service as audit
+from app.modules.employees import service as employees
 from app.modules.org import service as org
+from app.modules.outbox import service as outbox
 from app.modules.shifts import service as shifts
 from app.modules.tenancy import service as tenancy
+from app.rbac.policy import Reach
 
-from . import repo
+from . import repo, sessions
 from .engine import Day, DayPunch, DayResult, Shift, evaluate
 from .models import policies
 from .rules import DEFAULT, Rules
+from .sessions import Stamp
 
 MAX_SIMULATE_DAYS = 31
 MAX_SIMULATE_PERSON_DAYS = 5000
@@ -304,6 +309,12 @@ def publish(
         row,
         {"number": number, "effectiveFrom": effective_from},
     )
+    # Only today can already be affected (nothing starts in the past); a later
+    # start reaches its days as they come, because each day is read with the
+    # rules of its own date.
+    today = today_for(conn, tenant_id, row["site_id"])
+    if effective_from <= today:
+        outbox.enqueue_scope(conn, tenant_id, row["scope"], effective_from, today)
     conn.commit()
     return get(conn, tenant_id, policy_id)
 
@@ -313,28 +324,53 @@ def in_use(conn: Connection, kind: str, row_id: str) -> bool:
     return kind == "region" and repo.names_region(conn, row_id)
 
 
-# ---------------------------------------------------------------- simulating
+# ------------------------------------------------------------- a person's days
 
 
-def _at(day: str, punch: RowMapping) -> int:
-    """Seconds after the day's midnight, on the clock of where the punch was made."""
-    utc = datetime.fromisoformat(punch["at_utc"]).astimezone(UTC).replace(tzinfo=None)
-    local = utc + timedelta(minutes=punch["offset_minutes"])
-    return int((local - datetime.fromisoformat(day)).total_seconds())
+@dataclass(frozen=True)
+class DayBuild:
+    """One person's day: what the engine is given, and what it was made from."""
+
+    day: str
+    facts: Day
+    stamps: list[Stamp]  # the punches that belong to this day (its sessions')
+    applied: Applied  # the rules in force that day, for this person
+    live: bool  # a session is still running: the result is as of now
 
 
-def _punches(day: str, rows: list[RowMapping]) -> list[DayPunch]:
-    return [
-        DayPunch(
-            r["type"],
-            _at(day, r),
-            r["site_id"],
-            auto=bool(r["auto"]),
-            corrected=bool(r["corrected"]),
-            clock_suspect=bool(r["clock_suspect"]),
-        )
-        for r in rows
-    ]
+def window(first_day: str, last_day: str) -> tuple[str, str]:
+    """The days whose punches decide how [first_day, last_day] read: a night
+    shift that began two evenings before runs into the first day, and the
+    punches of the morning after belong to the last."""
+    return (
+        (date.fromisoformat(first_day) - timedelta(days=2)).isoformat(),
+        (date.fromisoformat(last_day) + timedelta(days=1)).isoformat(),
+    )
+
+
+def zone_of(conn: Connection, tenant_id: str, site_id: str | None) -> ZoneInfo:
+    if site_id is not None:
+        return ZoneInfo(org.get_site(conn, tenant_id, site_id)["timezone"])
+    return ZoneInfo(tenancy.get(conn, tenant_id)["timezone"])
+
+
+def _stamp(row: RowMapping) -> Stamp:
+    midnight = datetime.fromisoformat(row["local_day"])
+    utc = datetime.fromisoformat(row["at_utc"]).astimezone(UTC).replace(tzinfo=None)
+    local = utc + timedelta(minutes=row["offset_minutes"])
+    return Stamp(
+        day=row["local_day"],
+        at=int((local - midnight).total_seconds()),
+        kind=row["type"],
+        site=row["site_id"],
+        auto=bool(row["auto"]),
+        corrected=bool(row["corrected"]),
+        clock_suspect=bool(row["clock_suspect"]),
+        flags=tuple(f for f in (row["flags"] or "").split(",") if f),
+        place=row["place_id"],
+        at_utc=row["at_utc"],
+        punch_id=row["id"],
+    )
 
 
 def _shift(assignments: list[RowMapping]) -> Shift | None:
@@ -351,6 +387,115 @@ def _shift(assignments: list[RowMapping]) -> Shift | None:
         return None
     first = min(spans)
     return Shift(first[0], max(s[1] for s in spans), first[2])
+
+
+def _running(stamps: list[Stamp], now: datetime) -> bool:
+    """A session that is open and was heard from recently enough to still be one."""
+    if not stamps or stamps[-1].kind == "checkOut":
+        return False
+    last = datetime.fromisoformat(stamps[-1].at_utc)
+    return (now - last).total_seconds() <= MAX_GAP_S
+
+
+def judge(item: DayBuild) -> DayResult:
+    """The day as the rules in force that day read it."""
+    return evaluate(item.facts, item.applied.rules)
+
+
+def build_days(
+    conn: Connection,
+    tenant_id: str,
+    person: RowMapping,
+    first_day: str,
+    last_day: str,
+    rows: list[RowMapping],
+    book: "Book",
+    *,
+    now: datetime | None,
+) -> list[DayBuild]:
+    """Every day from [first_day] to [last_day] (not later than today) as the
+    engine needs it. [rows] are the person's standing punches over
+    `window(first_day, last_day)`, in time order. [now] None: every day is over."""
+    site_id = person["home_site_id"]
+    region_id = org.get_site(conn, tenant_id, site_id)["region_id"] if site_id else None
+    zone = zone_of(conn, tenant_id, site_id)
+    by_day = sessions.attribute([_stamp(r) for r in rows])
+    here = now.astimezone(zone).replace(tzinfo=None) if now else None
+    today = here.date().isoformat() if here else None
+    out: list[DayBuild] = []
+    for entry in shifts.schedule(conn, tenant_id, person, first_day, last_day):
+        day = entry["day"]
+        if today is not None and day > today:
+            continue
+        stamps = by_day.get(day, [])
+        seconds: int | None = None
+        live = False
+        if here is not None and now is not None:
+            since = int((here - datetime.fromisoformat(day)).total_seconds())
+            running = _running(stamps, now)
+            if day == today and (running or not stamps or stamps[-1].kind == "checkOut"):
+                seconds, live = since, running
+            elif running and day == (here.date() - timedelta(days=1)).isoformat():
+                seconds, live = since, True
+        facts = Day(
+            punches=[
+                DayPunch(
+                    st.kind,
+                    st.at,
+                    st.site,
+                    auto=st.auto,
+                    corrected=st.corrected,
+                    clock_suspect=st.clock_suspect,
+                )  # fmt: skip
+                for st in stamps
+            ],
+            shift=_shift(entry["assignments"]),
+            weekly_off=entry["weeklyOff"],
+            holiday=entry["holiday"] is not None,
+            now=seconds,
+        )
+        out.append(DayBuild(day, facts, stamps, book.applied(site_id, region_id, day), live))
+    return out
+
+
+# ---------------------------------------------------------------- simulating
+
+
+def people_in_scope(
+    conn: Connection,
+    tenant_id: str,
+    user_id: str,
+    *,
+    region_id: str | None,
+    site_id: str | None,
+    status: str | None,
+    limit: int,
+) -> list[RowMapping]:
+    """The people whose home is in a place: the site, the region's sites, or
+    everyone. More than [limit] is refused rather than cut short."""
+    reach = Reach(regions=frozenset({region_id})) if region_id is not None else Reach(tenant=True)
+    people: list[RowMapping] = []
+    cursor: str | None = None
+    while True:
+        rows, cursor = employees.list_employees(
+            conn,
+            tenant_id,
+            reach,
+            user_id,
+            site_id=site_id,
+            team_id=None,
+            agency_id=None,
+            kind=None,
+            status=status,
+            search=None,
+            limit=pagination.MAX_LIMIT,
+            cursor=cursor,
+        )
+        people += rows
+        if len(people) > limit:
+            raise Invalid("That is too many people at once; narrow it to one site")
+        if cursor is None:
+            return people
 
 
 def _summary(r: DayResult) -> dict[str, Any]:
@@ -411,34 +556,27 @@ def simulate(
     those days. Writes nothing."""
     book = Book(conn, tenant_id)
     level = level_of(scope)
-    regions: dict[str, str | None] = {}
-    punches = attendance.punches_of(conn, tenant_id, [p["id"] for p in people], first_day, last_day)
+    first_punch, last_punch = window(first_day, last_day)
+    punches = attendance.punches_of(
+        conn, tenant_id, [p["id"] for p in people], first_punch, last_punch
+    )
     before_totals, after_totals = _zero(), _zero()
     changes: list[dict[str, Any]] = []
     compared = changed = overridden = 0
 
     for person in people:
-        site_id = person["home_site_id"]
-        if site_id is not None and site_id not in regions:
-            regions[site_id] = org.get_site(conn, tenant_id, site_id)["region_id"]
-        region_id = regions.get(site_id) if site_id is not None else None
-        for entry in shifts.schedule(conn, tenant_id, person, first_day, last_day):
-            day = entry["day"]
-            rows = punches.get((person["id"], day), [])
-            shift = _shift(entry["assignments"])
-            if not rows and shift is None:
+        built = build_days(
+            conn, tenant_id, person, first_day, last_day, punches.get(person["id"], []), book,
+            now=None,
+        )  # fmt: skip
+        for item in built:
+            if not item.stamps and item.facts.shift is None:
                 continue  # nothing was expected and nothing happened
-            current = book.applied(site_id, region_id, day)
-            if LEVELS[current.scope] > level:
+            if LEVELS[item.applied.scope] > level:
                 overridden += 1  # a more specific place has its own rules
                 continue
-            facts = Day(
-                punches=_punches(day, rows),
-                shift=shift,
-                weekly_off=entry["weeklyOff"],
-                holiday=entry["holiday"] is not None,
-            )
-            before, after = evaluate(facts, current.rules), evaluate(facts, rules)
+            before = evaluate(item.facts, item.applied.rules)
+            after = evaluate(item.facts, rules)
             compared += 1
             _add(before_totals, before)
             _add(after_totals, after)
@@ -450,7 +588,7 @@ def simulate(
                             "employeeId": person["id"],
                             "code": person["code"],
                             "name": person["name"],
-                            "day": day,
+                            "day": item.day,
                             "before": _summary(before),
                             "after": _summary(after),
                         }

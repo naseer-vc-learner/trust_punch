@@ -27,3 +27,7 @@ def update(
         query = query.where(tenants.c.version == expected_version)
     result = conn.execute(query.values(**values, updated_at=now, version=tenants.c.version + 1))
     return result.rowcount == 1
+
+
+def all_ids(conn: Connection) -> list[str]:
+    return list(conn.execute(sa.select(tenants.c.id).order_by(tenants.c.id)).scalars())

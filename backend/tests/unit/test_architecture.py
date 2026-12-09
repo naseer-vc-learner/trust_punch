@@ -4,7 +4,7 @@
    (app.rbac is pure rules; it may use app.core).
 2. A module reaches another module only through its service.py or deps.py.
 3. Inside a module: repo.py imports no router/service/deps; service.py no router.
-4. Nothing imports app.main or app.cli (they are entry points).
+4. Nothing imports app.main, app.cli or app.worker (they are entry points).
 """
 
 import ast
@@ -47,7 +47,11 @@ def _violations() -> list[str]:
         parts = me.split(".")
         for target in _imports(path):
             t = target.split(".")
-            if t[:2] in (["app", "main"], ["app", "cli"]) and me not in ("app.main", "app.cli"):
+            if t[:2] in (["app", "main"], ["app", "cli"], ["app", "worker"]) and me not in (
+                "app.main",
+                "app.cli",
+                "app.worker",
+            ):
                 found.append(f"{me} imports entry point {target}")
             if parts[:2] == ["app", "core"] and t[:2] in (["app", "modules"], ["app", "main"]):
                 found.append(f"{me}: core must not import {target}")

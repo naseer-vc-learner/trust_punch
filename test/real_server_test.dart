@@ -401,4 +401,56 @@ void main() {
         ? 'Set TRUSTPUNCH_TEST_SERVER and the seed script\'s user and password to run'
         : false,
   );
+
+  test(
+    'the server worked out her days: she reads them, but not the board',
+    () async {
+      final api = ServerApi(baseUrl: Uri.parse(_server!));
+      final session = AuthSession(api: api, store: MemorySessionStore());
+      await session.signIn(_user!, _password!);
+      String key(DateTime d) =>
+          '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+          '${d.day.toString().padLeft(2, '0')}';
+      final n = DateTime.now();
+      final days = await session.authorized(
+        (t) => api.attendanceDays(
+          t,
+          from: key(n.subtract(const Duration(days: 7))),
+          to: key(n),
+        ),
+      );
+      // Set after the first test has uploaded a day and the worker has run
+      // once (`python -m app.worker --once`).
+      if (Platform.environment['TRUSTPUNCH_EXPECT_DAYS'] == '1') {
+        final d = days.firstWhere((d) => d.punchCount == 2);
+        expect(d.workedMinutes, greaterThan(0));
+        expect(d.status, 'present');
+        expect(d.employeeId, session.me!.employeeId);
+        // The check-out from a place 1 km away carries the server's findings.
+        expect(d.exceptions, contains('far_from_site'));
+        expect(d.verified, isFalse);
+      }
+
+      Matcher refused() => throwsA(
+        isA<ServerException>().having(
+          (e) => e.problem,
+          'problem',
+          ServerProblem.refused,
+        ),
+      );
+      // A worker is not who looks at the board or the queue, or verifies.
+      await expectLater(session.authorized((t) => api.liveBoard(t)), refused());
+      await expectLater(
+        session.authorized((t) => api.attendanceExceptions(t)),
+        refused(),
+      );
+      await expectLater(
+        session.authorized((t) => api.verifyDay(t, 'made-up', version: 1)),
+        refused(),
+      );
+    },
+    skip: _server == null || _user == null || _password == null
+        ? 'Set TRUSTPUNCH_TEST_SERVER and the seed script\'s user and password to run'
+        : false,
+  );
 }

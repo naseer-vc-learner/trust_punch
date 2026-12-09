@@ -223,3 +223,147 @@ class FaceStatus {
   final bool enrolled;
   final int count;
 }
+
+/// One person's computed day (`GET /v1/attendance/days`): what the server
+/// worked out from their punches, the roster and the rules in force that day.
+class AttendanceDay {
+  const AttendanceDay({
+    required this.id,
+    required this.version,
+    required this.employeeId,
+    required this.code,
+    required this.name,
+    required this.day,
+    required this.status,
+    required this.workedMinutes,
+    required this.overtimeMinutes,
+    required this.lateMinutes,
+    required this.punchCount,
+    required this.state,
+    required this.flags,
+    required this.exceptions,
+    required this.live,
+    required this.verified,
+    required this.reopened,
+    this.verifyNote,
+  });
+
+  factory AttendanceDay.fromJson(Map<String, dynamic> j) => AttendanceDay(
+    id: '${j['id']}',
+    version: (j['version'] as num?)?.toInt() ?? 1,
+    employeeId: '${j['employeeId']}',
+    code: '${j['code'] ?? ''}',
+    name: '${j['name'] ?? ''}',
+    day: '${j['day']}',
+    status: '${j['status']}',
+    workedMinutes: (j['workedMinutes'] as num?)?.toInt() ?? 0,
+    overtimeMinutes: (j['overtimeMinutes'] as num?)?.toInt() ?? 0,
+    lateMinutes: (j['lateMinutes'] as num?)?.toInt() ?? 0,
+    punchCount: (j['punchCount'] as num?)?.toInt() ?? 0,
+    state: '${j['state'] ?? 'off'}',
+    flags: [for (final f in j['flags'] as List? ?? []) '$f'],
+    exceptions: [for (final f in j['exceptions'] as List? ?? []) '$f'],
+    live: j['live'] == true,
+    verified: j['verified'] == true,
+    reopened: j['reopenedAt'] != null,
+    verifyNote: j['verifyNote'] as String?,
+  );
+
+  final String id;
+
+  /// Send it back when verifying: a day that changed meanwhile is refused.
+  final int version;
+  final String employeeId;
+  final String code;
+  final String name;
+
+  /// `YYYY-MM-DD`, the day the shift began (a night shift is one day).
+  final String day;
+
+  /// present | half_day | in_progress | absent | pending | weekly_off |
+  /// holiday | not_scheduled
+  final String status;
+  final int workedMinutes;
+  final int overtimeMinutes;
+  final int lateMinutes;
+  final int punchCount;
+
+  /// working | break | off, after the last punch.
+  final String state;
+  final List<String> flags;
+
+  /// The findings that need someone's look (a subset of what [flags] and the
+  /// punches carried).
+  final List<String> exceptions;
+  final bool live;
+  final bool verified;
+
+  /// It was verified, then changed, so the verification was withdrawn.
+  final bool reopened;
+  final String? verifyNote;
+}
+
+/// Someone on the live board.
+class LivePerson {
+  const LivePerson({
+    required this.employeeId,
+    required this.code,
+    required this.name,
+    required this.state,
+    required this.workedMinutes,
+    required this.lateMinutes,
+    this.siteId,
+    this.since,
+  });
+
+  factory LivePerson.fromJson(Map<String, dynamic> j) => LivePerson(
+    employeeId: '${j['employeeId']}',
+    code: '${j['code'] ?? ''}',
+    name: '${j['name'] ?? ''}',
+    state: '${j['state']}',
+    workedMinutes: (j['workedMinutes'] as num?)?.toInt() ?? 0,
+    lateMinutes: (j['lateMinutes'] as num?)?.toInt() ?? 0,
+    siteId: j['siteId'] as String?,
+    since: j['since'] == null ? null : _time(j['since']),
+  );
+
+  final String employeeId;
+  final String code;
+  final String name;
+
+  /// working | break | done | expected | absent
+  final String state;
+  final int workedMinutes;
+  final int lateMinutes;
+  final String? siteId;
+
+  /// The first check-in of the day.
+  final DateTime? since;
+}
+
+/// Today's board (`GET /v1/attendance/live`).
+class LiveBoard {
+  const LiveBoard({
+    required this.day,
+    required this.counts,
+    required this.people,
+  });
+
+  factory LiveBoard.fromJson(Map<String, dynamic> j) => LiveBoard(
+    day: '${j['day']}',
+    counts: {
+      for (final e in (j['counts'] as Map? ?? {}).entries)
+        '${e.key}': (e.value as num).toInt(),
+    },
+    people: [
+      for (final p in j['people'] as List? ?? [])
+        LivePerson.fromJson(p as Map<String, dynamic>),
+    ],
+  );
+
+  final String day;
+  final Map<String, int> counts;
+  final List<LivePerson> people;
+
+  int count(String state) => counts[state] ?? 0;
+}

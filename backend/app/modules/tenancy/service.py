@@ -52,3 +52,8 @@ def update(
         )
         conn.commit()
     return get(conn, tenant_id)
+
+
+def all_ids(conn: Connection) -> list[str]:
+    """Every company on this server, for the background worker (never for a request)."""
+    return repo.all_ids(conn)

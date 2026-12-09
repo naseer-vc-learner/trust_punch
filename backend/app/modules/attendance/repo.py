@@ -11,7 +11,7 @@ def day_rows(conn: Connection, tenant_id: str, worker_id: str, day: str) -> list
     return list(
         conn.execute(
             sa.text(
-                "SELECT id, type, flags, device_id, auto, corrected FROM punches"
+                "SELECT id, type, flags, device_id, auto, corrected, at_utc FROM punches"
                 " WHERE tenant_id = :t AND worker_id = :w AND local_day = :d"
                 " AND superseded_by IS NULL ORDER BY at_utc, id"
             ),
@@ -23,10 +23,10 @@ def day_rows(conn: Connection, tenant_id: str, worker_id: str, day: str) -> list
 def punches_of(
     conn: Connection, tenant_id: str, person_ids: list[str], first_day: str, last_day: str
 ) -> list[RowMapping]:
-    """The standing punches of these people between two days, in time order."""
+    """The standing punches of these people made between two days, in time order."""
     query = sa.text(
-        "SELECT person_id, local_day, type, at_utc, offset_minutes, site_id, auto,"
-        " corrected, clock_suspect FROM punches"
+        "SELECT id, person_id, place_id, local_day, type, at_utc, offset_minutes, site_id,"
+        " auto, corrected, clock_suspect, flags FROM punches"
         " WHERE tenant_id = :t AND person_id IN :p AND local_day >= :a AND local_day <= :b"
         " AND superseded_by IS NULL ORDER BY at_utc, id"
     ).bindparams(sa.bindparam("p", expanding=True))
