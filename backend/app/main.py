@@ -24,6 +24,7 @@ from app.modules.agencies.router import router as agencies_router
 from app.modules.attendance.router import router as attendance_router
 from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
+from app.modules.corrections.router import router as corrections_router
 from app.modules.devices.router import admin_router as devices_admin_router
 from app.modules.devices.router import router as devices_router
 from app.modules.employees.router import router as employees_router
@@ -86,6 +87,7 @@ def create_app() -> FastAPI:
     app.include_router(devices_router, prefix=V1)
     app.include_router(attendance_router, prefix=V1)
     app.include_router(timesheets_router, prefix=V1)
+    app.include_router(corrections_router, prefix=V1)
     # Deny by default: refuse to start if any route doesn't say who may call it.
     verify_routes(app)
     return app

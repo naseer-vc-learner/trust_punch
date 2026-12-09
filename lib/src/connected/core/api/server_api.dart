@@ -65,6 +65,9 @@ enum ServerProblem {
   /// The server's operator blocked this phone, or the pairing code was wrong.
   refused,
 
+  /// This action needs a fresh two-factor code first (see [ServerApi.mfaStepUp]).
+  stepUpRequired,
+
   /// Too many wrong pairing codes: wait, and ask for a new one.
   tooManyAttempts,
 
@@ -349,6 +352,7 @@ class ServerApi {
     final problem = switch ((status, code)) {
       (_, 'password_change_required') => ServerProblem.passwordChangeRequired,
       (_, 'mfa_setup_required') => ServerProblem.mfaSetupRequired,
+      (403, 'mfa_step_up_required') => ServerProblem.stepUpRequired,
       (401, _) => ServerProblem.signedOut,
       (403, _) => ServerProblem.refused,
       (429, _) => ServerProblem.tooManyAttempts,
@@ -654,6 +658,180 @@ class ServerApi {
     final (status, json) = await _request(
       'POST',
       '/v1/attendance/days/${Uri.encodeComponent(dayId)}/verify',
+      token: accessToken,
+      body: {'version': version, 'note': ?note},
+    );
+    if (status != 200) _failSession(status, json);
+    return AttendanceDay.fromJson(json);
+  }
+
+  // ---------------------------------------------- corrections and overtime
+
+  /// Confirms this session with a code from the authenticator app (or a
+  /// recovery code), so the sensitive action that asked for it can be tried
+  /// again. A wrong code is [ServerProblem.refused] with the code
+  /// `mfa_code_invalid`.
+  Future<void> mfaStepUp(String accessToken, String code) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/auth/mfa/step-up',
+      token: accessToken,
+      body: {'code': code},
+    );
+    if (status != 204 && status != 200) _failSession(status, json);
+  }
+
+  /// Requests in the signed-in person's reach, newest first. A worker gets
+  /// their own.
+  Future<List<Correction>> corrections(
+    String accessToken, {
+    String? status,
+  }) async {
+    final (code, json) = await _request(
+      'GET',
+      '/v1/corrections',
+      token: accessToken,
+      query: {'limit': '100', 'status': ?status},
+    );
+    if (code != 200) _failSession(code, json);
+    return [for (final j in _items(json)) Correction.fromJson(j)];
+  }
+
+  /// Asks for a missed check-in or check-out to be put right. [time] is the
+  /// local time (`HH:MM`) at the place on [day]. With no [employeeId] it is for
+  /// the signed-in person; with no [placeId], their home site.
+  Future<Correction> requestCorrection(
+    String accessToken, {
+    required String day,
+    required String type,
+    required String time,
+    required String reason,
+    String? employeeId,
+    String? placeId,
+  }) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/corrections',
+      token: accessToken,
+      body: {
+        'day': day,
+        'type': type,
+        'time': time,
+        'reason': reason,
+        'employeeId': ?employeeId,
+        'placeId': ?placeId,
+      },
+    );
+    if (status != 201 && status != 200) _failSession(status, json);
+    return Correction.fromJson(json);
+  }
+
+  Future<Correction> _decideCorrection(
+    String accessToken,
+    String id,
+    String verb,
+    Map<String, dynamic> body,
+  ) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/corrections/${Uri.encodeComponent(id)}/$verb',
+      token: accessToken,
+      body: body,
+    );
+    if (status != 200) _failSession(status, json);
+    return Correction.fromJson(json);
+  }
+
+  /// A supervisor backs a request. [version] is the one read with it.
+  Future<Correction> recommendCorrection(
+    String accessToken,
+    String id, {
+    required int version,
+    String? note,
+  }) => _decideCorrection(accessToken, id, 'recommend', {
+    'version': version,
+    'note': ?note,
+  });
+
+  /// A manager or admin makes it so. Needs a fresh two-factor code from
+  /// someone who has two-factor ([ServerProblem.stepUpRequired]).
+  Future<Correction> approveCorrection(
+    String accessToken,
+    String id, {
+    required int version,
+    String? note,
+  }) => _decideCorrection(accessToken, id, 'approve', {
+    'version': version,
+    'note': ?note,
+  });
+
+  /// Turns it down; the person is told why, so [note] is required.
+  Future<Correction> rejectCorrection(
+    String accessToken,
+    String id, {
+    required int version,
+    required String note,
+  }) => _decideCorrection(accessToken, id, 'reject', {
+    'version': version,
+    'note': note,
+  });
+
+  /// Takes back a request that is still undecided.
+  Future<Correction> withdrawCorrection(String accessToken, String id) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/corrections/${Uri.encodeComponent(id)}/withdraw',
+      token: accessToken,
+    );
+    if (status != 200) _failSession(status, json);
+    return Correction.fromJson(json);
+  }
+
+  /// Finished days with overtime in [state] (`pending` by default), newest
+  /// first.
+  Future<List<AttendanceDay>> overtimeDays(
+    String accessToken, {
+    String state = 'pending',
+  }) async {
+    final (status, json) = await _request(
+      'GET',
+      '/v1/overtime',
+      token: accessToken,
+      query: {'state': state, 'limit': '100'},
+    );
+    if (status != 200) _failSession(status, json);
+    return [for (final j in _items(json)) AttendanceDay.fromJson(j)];
+  }
+
+  /// Approves [minutes] of a day's overtime (all of it when null). Final.
+  /// Needs a fresh two-factor code from someone who has two-factor.
+  Future<AttendanceDay> approveOvertime(
+    String accessToken,
+    String dayId, {
+    required int version,
+    int? minutes,
+    String? note,
+  }) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/overtime/${Uri.encodeComponent(dayId)}/approve',
+      token: accessToken,
+      body: {'version': version, 'minutes': ?minutes, 'note': ?note},
+    );
+    if (status != 200) _failSession(status, json);
+    return AttendanceDay.fromJson(json);
+  }
+
+  /// Turns the overtime down: the day pays its ordinary hours only. Final.
+  Future<AttendanceDay> rejectOvertime(
+    String accessToken,
+    String dayId, {
+    required int version,
+    String? note,
+  }) async {
+    final (status, json) = await _request(
+      'POST',
+      '/v1/overtime/${Uri.encodeComponent(dayId)}/reject',
       token: accessToken,
       body: {'version': version, 'note': ?note},
     );

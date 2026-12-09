@@ -5,8 +5,9 @@ test.
         python scripts/seed_e2e.py
 
 Makes: a site with a zone, a shift, a project and a job, one employee (Asha) on
-all of them with a shift today and tomorrow, and her staff account `e2e.staff`
-with the password you give. The password is **only read from the environment**
+all of them with a shift today and tomorrow, her staff account `e2e.staff`, and a
+site manager `e2e.manager` (who decides her corrections and overtime), both with
+the password you give. The password is **only read from the environment**
 and never printed or written anywhere; the script prints just the user name.
 
 It refuses to run on the server's normal database, or on any database that
@@ -31,6 +32,7 @@ from app.modules.shifts import service as shifts  # noqa: E402
 from app.modules.users import service as users  # noqa: E402
 
 USERNAME = "e2e.staff"
+MANAGER = "e2e.manager"
 
 
 def main() -> int:
@@ -58,7 +60,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    if users.password_problems(password, USERNAME):
+    if users.password_problems(password, USERNAME) or users.password_problems(password, MANAGER):
         # Checked before anything is made, so a refusal leaves the database empty.
         # A fixed message: nothing worked out from the password is ever printed.
         print(
@@ -99,6 +101,9 @@ def main() -> int:
         user_id = users.create_user(conn, tenant, USERNAME, "Asha E2E", password)
         conn.commit()
         roles.grant(conn, None, tenant, user_id, "staff", "tenant", None)
+        manager_id = users.create_user(conn, tenant, MANAGER, "Mona E2E", password)
+        conn.commit()
+        roles.grant(conn, None, tenant, manager_id, "manager_l2", "site", site["id"])
         employees.update(conn, tenant, OPERATOR, person["id"], {"user_id": user_id}, None)
         today = datetime.now(UTC).date()
         for offset in (0, 1):

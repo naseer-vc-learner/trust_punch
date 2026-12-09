@@ -42,7 +42,7 @@ def test_it_makes_the_company_and_an_account_that_can_sign_in(monkeypatch, capsy
     out = capsys.readouterr()
     assert out.out.strip() == "TRUSTPUNCH_TEST_USER=e2e.staff"
     assert counts() == {
-        "users": 1, "sites": 1, "employees": 1, "shift_templates": 1, "shift_assignments": 2,
+        "users": 2, "sites": 1, "employees": 1, "shift_templates": 1, "shift_assignments": 2,
     }  # fmt: skip
 
     login = client.post("/v1/auth/login", json={"username": "e2e.staff", "password": PASSWORD})
@@ -51,6 +51,16 @@ def test_it_makes_the_company_and_an_account_that_can_sign_in(monkeypatch, capsy
     roster = client.get("/v1/sync/roster", headers=h).json()
     assert roster["me"]["employeeName"] == "Asha E2E"
     assert len(roster["myShifts"]) == 2 and roster["myAssignments"][0]["projectName"] == "E2E Tower"
+
+
+def test_the_site_manager_can_sign_in_and_decide_her_corrections(monkeypatch, capsys):
+    assert run_seed(monkeypatch) == 0
+    login = client.post("/v1/auth/login", json={"username": "e2e.manager", "password": PASSWORD})
+    assert login.status_code == 200 and not login.json()["mfaRequired"]
+    h = {"Authorization": "Bearer " + login.json()["accessToken"]}
+    me = client.get("/v1/me", headers=h).json()
+    assert {"corrections.approve", "overtime.approve"} <= set(me["permissions"])
+    assert [r["role"] for r in me["roles"]] == ["manager_l2"]
 
 
 def test_the_password_is_never_printed(monkeypatch, capsys):

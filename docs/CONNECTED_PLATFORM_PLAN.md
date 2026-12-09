@@ -486,12 +486,12 @@ A person can hold several role assignments, each with its own scope. Example: a 
 
 | Method | Path | Purpose | Permission | Phase |
 |---|---|---|---|---|
-| POST | `/v1/corrections` | Missed check-in/out request with reason | `corrections.request` / `_for` | D-14 |
-| GET | `/v1/corrections` | List by status / employee / site | `attendance.read` | D-14 |
-| POST | `/v1/corrections/{id}/recommend` · `/approve` · `/reject` | Decisions (final, audited) | `corrections.*` | D-14 |
-| POST | `/v1/corrections/{id}/withdraw` | Requester withdraws while pending | O | D-14 |
-| GET | `/v1/overtime` | Days with overtime waiting | `overtime.approve` | D-14 |
-| POST | `/v1/overtime/{dayId}/approve` · `/reject` | Approve minutes (≤ that day's overtime) | `overtime.approve` | D-14 |
+| POST | `/v1/corrections` | Missed check-in/out request with reason | `corrections.request` / `_for` | Built → D-14 |
+| GET | `/v1/corrections` | List by status / employee / site | `attendance.read` | Built → D-14 |
+| POST | `/v1/corrections/{id}/recommend` · `/approve` · `/reject` | Decisions (final, audited) | `corrections.*` | Built → D-14 |
+| POST | `/v1/corrections/{id}/withdraw` | Requester withdraws while pending | O | Built → D-14 |
+| GET | `/v1/overtime` | Days with overtime waiting | `overtime.approve` | Built → D-14 |
+| POST | `/v1/overtime/{dayId}/approve` · `/reject` | Approve minutes (≤ that day's overtime) | `overtime.approve` | Built → D-14 |
 | CRUD | `/v1/shifts` | Shift templates (start, duration, grace, break, weekdays) | `shifts.manage` | Built → D-8 |
 | POST | `/v1/shift-assignments:bulk` | Assign many people × days | `shifts.assign` | Built → D-8 |
 | GET | `/v1/shift-assignments` | Schedule by person / site / range (+ `GET /v1/employees/{id}/schedule`) | `shifts.read` | Built → D-8 |
@@ -1957,7 +1957,7 @@ Start Day 13 only after it says MERGED.
 - **A shift that runs more than 12 hours with no punch in between is treated as abandoned** (the long gap splits it). Fine for a gap between check-in and a first break punch; not for a 14-hour stretch with nothing in it.
 - **Changing a roster, weekly off or holiday does not requeue days that are already over.** Today's and running days refresh within 5 minutes; for older ones run `recompute-days`.
 - **Moving a person to another site doesn't rewrite the days already filed**; their old site's managers keep seeing those days.
-- **Overtime approval is Day 14:** until then `payable` leaves out overtime wherever approval is required, as in simulate.
+- **Overtime approval is Day 14:** until then `payable` leaves out overtime wherever approval is required, as in simulate. *(Done in Day 14.)*
 - **The new day's records are made on the company's clock:** a site in a time zone ahead of the company's gets its "not in yet" rows some hours late.
 - A day's **verifier is shown as an id**, not a name, until the people list reaches the phone's day screens.
 - **Manager L1 (region) can read the board but not verify**, as in the permission matrix since Day 4; their phone shows only the Today tab.
@@ -2010,29 +2010,92 @@ Start Day 14 only after it says MERGED.
 
 ### Day 14 — Corrections and overtime approvals (multi-level)
 
-**Build**
-- **Corrections:** supervisor recommend → manager approve. Same rules as the app: reason required, only missed in/out, the day must still be valid, decisions final.
-- **Overtime approval:** approved minutes capped at that day's overtime.
-- No self-approval. Step-up MFA for admins.
-- Every decision audited.
-- **App:** "Fix a missed punch" goes to the server; approvals screen for supervisors and managers.
+**Built** (written and verified; you run the commands below):
+
+*Corrections: "I forgot to punch"* (`app/modules/corrections/`, migration 0014)
+- **`POST /v1/corrections`** (`{employeeId?, day, type: checkIn|checkOut, time, placeId?, reason}`): for yourself, or, with `corrections.request_for`, for someone you look after (an admin or manager within their reach, a supervisor for their crew; anyone else's id looks missing). `time` is the clock at the place; the place defaults to the person's home site. The reason is 3–500 characters. Only a **missed check-in or check-out** can be corrected, not older than **31 days**, not in the future, for a person who is still on the roster, and **one open request per person, day and kind** (a second is a 409).
+- **Two steps, then final.** A supervisor may **recommend** (once, with an optional note); a manager or admin **approves** or **rejects** (a rejection needs a reason, because the person is told why). **A recommendation is a step, not a gate:** a manager may approve a request nobody recommended. Every decision carries the version that was read, so a request that changed meanwhile is refused (409), and **a decision can't be undone** (`approved`/`rejected`; a request still waiting can be **withdrawn** by whoever filed it or the person it is for).
+- **Nobody decides their own.** You can't recommend, approve or reject a request **about you** (403 `self_approval`), **one you filed** (403 `segregation_of_duties`), and you can't approve **one you recommended** (same code). Approving also needs a **fresh two-factor code** from anyone who has two-factor on (company and region admins must), asked for the same way as publishing a rule: 403 `mfa_step_up_required`, then `POST /v1/auth/mfa/step-up`.
+- **Approving is only allowed if the day would still be valid.** The server applies the same in → (break) → out order check as the demo's `validDay`, **with a night shift's evening before counted**, so a 06:00 check-out fixes last night's check-in. If it would not fit, the answer is 422 "does not fit", **nothing is written and the request stays open**.
+- **What approving does** (the demo's rules): a check-out **replaces the closing punch of the session its time falls in** (often an automatic one), a check-in replaces a later check-in that started the same session, otherwise the punch is simply added. The server makes the punch itself: marked `corrected`, **on no phone** (`device_id` empty, migration 0014 allows it), the old one set aside, the day's findings re-checked, and the person's days queued. **The worker then rebuilds the day** (the missing-check-out finding goes, the `corrected` flag appears).
+- `GET /v1/corrections` (`attendance.read`; filters `status`, `employeeId`, `siteId`, `from`, `to`; newest first, paged): a worker sees their own, a team lead their team's. Out of reach is a 404, like everywhere else.
+- Audited: `correction.requested|recommended|approved|rejected|withdrawn`.
+
+*Overtime approval* (`app/modules/timesheets/`, migration 0014)
+- `attendance_days` now says **`overtimeState`** (`none`, `pending`, `approved`, `rejected`) and **`overtimeApprovedMinutes`**. Overtime is `pending` only on a **finished** day, and only where the company's rules say overtime needs approval; elsewhere it is just paid (`none`).
+- **`GET /v1/overtime`** (`overtime.approve`; `state` pending by default, `siteId`, paged): finished days waiting for a decision, in the caller's reach.
+- **`POST /v1/overtime/{dayId}/approve`** (`{version, minutes?, note?}`): approves **1 up to that day's overtime** (all of it if `minutes` is left out). **`/reject`** turns it down. **Final** (also by the database: triggers refuse changing or deleting a decision), **never your own** (403 `self_approval`), stale version 409, and approving asks for the fresh code (rejecting does not, since it can't pay anyone).
+- **The day is worked out again in the same request,** so what is payable is right at once: 10 h worked is 8 h payable while pending, 9 h after approving 60 minutes, 8 h after rejecting. The engine already knew `approved_overtime_minutes` from Day 12; Day 14 gives it the decision.
+- Audited: `overtime.approved|rejected`. A verified day that overtime is decided on **stays verified** (`payable` is no longer one of the numbers a verification vouches for).
+
+*Phone (connected app only; the demo is unchanged)*
+- **Worker home:** "Missed a punch?" with a **Fix a missed punch** form (day, check-in or check-out, time, what happened) and **my requests** with their state in plain words and **Take back** while one is waiting.
+- **Supervisor, manager and admin homes:** an **Approvals** tab, shown only if the permissions include `corrections.recommend`, `corrections.approve` or `overtime.approve`: missed punches (**Recommend** for a supervisor; **Approve** / **Turn down** for a manager, who also sees what a supervisor backed and why) and overtime (approve all or a number of minutes, or turn down). A request changed by someone else reloads the list; the server's own words are shown for "your own request" refusals.
+- **The two-factor box:** when the server asks for a fresh code, the phone asks for it, sends it, and tries once more; a wrong code approves nothing, backing out is silent.
+
+*Tests:* backend **1958**; Flutter **418** (5 skipped) plus the real-server tests, which now include **a worker asking for a fix, being refused approving, recommending and the overtime queue, taking one back, a manager approving it (a stale version refused, a second decision refused) and the worker's day showing the corrected check-in after the worker ran**. The seed script now also makes a site manager `e2e.manager`. I broke the code on purpose in **65** ways (backend 32: each self-approval and segregation check, the recommend-once rule, stale versions, deciding twice, the 31-day limit, the future check, the open-request check, the day-validity check, the night-shift carry-over, which punch a correction replaces, setting the old punch aside, the punch's phone and `corrected` mark, the day not being queued, overtime state and amounts, recomputing at once, and both step-up requirements; phone 33: who sees which button, each rule on the forms, the step-up retry and its cancel path, the request paths and bodies, and the tab permissions): **4 were missed at first** (approving 0 minutes, which the request schema blocks before the service does; a Recommend button on a request already backed, for someone who holds both permissions; a code box that accepted a short code; the 31-day date picker limit) and now have tests that catch them. **Writing the tests found one real bug:** for a day with no punch yet, the night-shift carry-over measured the gap to *now*, so approving a night-shift check-out two days later was refused as "abandoned"; it now measures to the punch being added.
+
+**Differences from the plan**
+- **The recommendation is not required** (see above): the plan said "supervisor recommend → manager approve"; a manager can approve directly, because a team without a supervisor would otherwise be stuck.
+- **A supervisor can recommend but not reject**, as the permission matrix has had it since Day 4 (`corrections.approve` has no supervisor).
+- **Overtime has no "recommend" step**, only a manager's decision.
+- **A request is for a place, not a project.** The server doesn't check that the place belongs to one of the person's projects.
+- The seed script gained a manager account (it is only for the throwaway test database).
+
+**Honest limits**
+- **A server-made punch has no phone, photo or GPS fix.** Its position is the place's own zone centre at distance 0, and its worker id is borrowed from the punch it replaces (or the person's latest one, or their code). Nothing flags it except `corrected`.
+- **Overtime decided once is not reopened.** If the day later changes (another correction makes it longer), the approved minutes stand, the extra overtime is not asked about again, and a shorter day pays at most what it worked.
+- **Filing for someone else is in the API but not on the phone yet:** a supervisor's "fix a missed punch for my crew" form comes with the crew screens.
+- A request has no pictures or attachments, and **nobody is notified** when it is decided: the worker sees it when they open the app.
+- A supervisor's list shows only what waits for them; once recommended, a request leaves it.
+- **Correction and approval screens are English-only,** like the other supervisor screens.
+- **Step-up asks only people who have two-factor on** (company and region admins must; others may). A manager or site admin without it approves without a code.
+- 31 days is a constant, not a company setting.
 
 **Commands**
 
 ```bash
-git switch main && git pull --ff-only && git switch -c day-14-corrections-ot
-cd backend && .venv/bin/alembic revision --autogenerate -m "0014 corrections overtime" \
-  && .venv/bin/alembic upgrade head && .venv/bin/pytest -q && cd ..
-flutter test
+cd ~/Developer/work/trust_punch
+git branch --show-current                                      # expect: day-14-corrections-overtime
+bash tool/check_demo_isolation.sh && dart analyze lib test && flutter test    # expect: 418 passed, 5 skipped
+cd backend
+.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy
+.venv/bin/pytest -q                                            # expect: 1958 passed
+cp data/trustpunch.db data/trustpunch.db.bak-day14 2>/dev/null || true
+.venv/bin/python -m app.cli migrate && .venv/bin/alembic current   # expect: 0014 (head)
+.venv/bin/python -m app.cli audit-verify
+.venv/bin/python scripts/export_openapi.py | diff -q ../docs/openapi.json - && echo "openapi in sync"
+.venv/bin/python -m app.worker --once                          # works out any days now
+cd ..
 ```
 
-**Conclusion:** missed punches and overtime go through a two-level, audited approval, with segregation of duties enforced.
+To try it with the server and the worker running: as a worker, open **Fix a missed punch** and ask for a check-out on a day you forgot; sign in as a manager on another phone (or the same one after "Sign out"), open **Approvals**, approve it, and within a few seconds the worker's day shows the hours.
+
+**Conclusion:** missed punches and overtime go through audited approval where nobody can decide their own, a correction can only be made if the day still makes sense, overtime pays exactly what was approved, and decisions can't be undone.
 
 ```bash
-git add backend/app/modules/corrections backend/migrations/versions backend/tests lib/src/connected test/ docs/openapi.json
+git add backend/app backend/migrations backend/tests backend/scripts backend/README.md lib/src/connected test/ \
+        docs/openapi.json docs/CONNECTED_PLATFORM_PLAN.md docs/progress/ CLAUDE.md
+git status --short                                             # nothing from data/ or certs/
+gitleaks git --pre-commit --staged -v
 git commit -m "feat(approvals): multi-level corrections and overtime approval with audit and no self-approval"
-git push -u origin day-14-corrections-ot && gh pr create --fill --base main && gh pr checks --watch && gh pr merge --squash --delete-branch
+git push -u origin day-14-corrections-overtime
+gh pr create --base main --title "feat(approvals): multi-level corrections and overtime approval with audit and no self-approval" \
+  --body "Day 14: missed-punch corrections (supervisor recommends, manager approves, nobody decides their own, the day must still be valid) and overtime approval (minutes capped at that day's overtime, final), all audited; phone form and approvals tab. See docs/CONNECTED_PLATFORM_PLAN.md."
+gh pr checks --watch
 ```
+
+**Then, only when every required check shows pass:**
+
+```bash
+gh pr merge --squash --delete-branch
+[ "$(gh pr view --json state --jq .state)" = "MERGED" ] || echo "NOT MERGED: stop here"
+git switch main && git pull --ff-only
+```
+
+Start Day 15 only after it says MERGED.
+
+---
 
 ### Day 15 — Leave; week 3 review
 

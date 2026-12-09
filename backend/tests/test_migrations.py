@@ -117,6 +117,8 @@ def test_a_day_four_database_upgrades_in_place(tmp_path):
         "audit_events_no_delete",
         "policy_versions_no_update",
         "policy_versions_no_delete",
+        "overtime_decisions_no_update",
+        "overtime_decisions_no_delete",
     }
     current, head = schema_status(path)
     assert current == head

@@ -4,6 +4,9 @@
     GET  /v1/attendance/live              who is on the clock now, on break, done, not in yet
     GET  /v1/attendance/exceptions        finished days with something to look at, not yet verified
     POST /v1/attendance/days/{id}/verify  "I looked at this day" (not your own)
+    GET  /v1/overtime                     finished days with overtime waiting for a decision
+    POST /v1/overtime/{dayId}/approve     approve some or all of it (fresh two-factor code)
+    POST /v1/overtime/{dayId}/reject      turn it down
 
 Reading days follows `attendance.read` (a person sees their own days, a team
 lead their team's, a site admin their site's), the board `attendance.live`, and
@@ -76,6 +79,8 @@ class DayOut(BaseModel):
     verifiedBy: str | None
     verifyNote: str | None
     reopenedAt: str | None  # was verified, then changed
+    overtimeState: str  # none | pending | approved | rejected
+    overtimeApprovedMinutes: int | None
 
 
 class LivePerson(BaseModel):
@@ -96,6 +101,17 @@ class LiveBoard(BaseModel):
     day: str
     counts: dict[str, int]
     people: list[LivePerson]
+
+
+class OvertimeApprove(Strict):
+    version: int = Field(ge=1)
+    minutes: int | None = Field(None, ge=1, le=1440)  # absent: all of it
+    note: Annotated[str, Field(max_length=500)] | None = None
+
+
+class OvertimeReject(Strict):
+    version: int = Field(ge=1)
+    note: Annotated[str, Field(max_length=500)] | None = None
 
 
 class VerifyBody(Strict):
@@ -148,6 +164,8 @@ def _out(row: RowMapping, who: dict[str, RowMapping]) -> DayOut:
         verifiedBy=row["verified_by"],
         verifyNote=row["verify_note"],
         reopenedAt=row["reopened_at"],
+        overtimeState=row["overtime_state"],
+        overtimeApprovedMinutes=row["overtime_approved_minutes"],
     )
 
 
@@ -250,3 +268,82 @@ def verify(
         body.note,
     )
     return _page(conn, access, [done], None).items[0]
+
+
+# ----------------------------------------------------------------- overtime
+
+
+OvertimeState = Literal["pending", "approved", "rejected"]
+
+
+def _overtime_where(access: Access, conn: Conn) -> Any:
+    return service.reached_by(conn, _tenant(access), access.reach, access.principal.user_id)
+
+
+@router.get("/overtime", response_model=Page[DayOut])
+def overtime(
+    access: Annotated[Access, require("overtime.approve")],
+    conn: Conn,
+    state: OvertimeState = "pending",
+    site_id: Annotated[str | None, Query(alias="siteId", max_length=64)] = None,
+    limit: Limit = pagination.DEFAULT_LIMIT,
+    cursor: Cursor = None,
+) -> Page[DayOut]:
+    """Finished days with overtime that needs approving, newest first."""
+    rows, more = service.overtime_waiting(
+        conn,
+        _tenant(access),
+        _overtime_where(access, conn),
+        state=state,
+        site_id=site_id,
+        limit=limit,
+        cursor=cursor,
+    )
+    return _page(conn, access, rows, more)
+
+
+def _decide(
+    conn: Conn,
+    access: Access,
+    day_id: str,
+    version: int,
+    *,
+    approve: bool,
+    minutes: int | None,
+    note: str | None,
+) -> DayOut:
+    row = service.get_day(conn, _tenant(access), day_id)
+    access.check(service.resource(conn, row))
+    done = service.decide_overtime(
+        conn,
+        _tenant(access),
+        By(access.principal.user_id, access.principal.username),
+        row,
+        version,
+        approve=approve,
+        minutes=minutes,
+        note=note,
+    )
+    return _page(conn, access, [done], None).items[0]
+
+
+@router.post("/overtime/{day_id}/approve", response_model=DayOut)
+def approve_overtime(
+    day_id: Id,
+    body: OvertimeApprove,
+    access: Annotated[Access, require("overtime.approve", step_up=True)],
+    conn: Conn,
+) -> DayOut:
+    return _decide(
+        conn, access, day_id, body.version, approve=True, minutes=body.minutes, note=body.note
+    )
+
+
+@router.post("/overtime/{day_id}/reject", response_model=DayOut)
+def reject_overtime(
+    day_id: Id,
+    body: OvertimeReject,
+    access: Annotated[Access, require("overtime.approve")],
+    conn: Conn,
+) -> DayOut:
+    return _decide(conn, access, day_id, body.version, approve=False, minutes=None, note=body.note)

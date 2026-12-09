@@ -287,6 +287,35 @@ is treated as abandoned.
 - `POST /v1/attendance/days/{id}/verify` (`{"version": n, "note": "..."}`): not your own
   day; a day that later works out differently is reopened.
 
+## Corrections and overtime approval
+
+**Fixing a missed punch.** A worker (or, with the right, someone who looks after them)
+asks for a forgotten check-in or check-out to be put right; a supervisor may recommend
+it; a manager or admin approves or rejects it. Nobody decides a request about
+themselves, one they filed, or (to approve) one they recommended. A decision is final,
+and approving needs a fresh two-factor code from anyone who has two-factor on.
+
+- `POST /v1/corrections` (`{"employeeId"?, "day", "type": "checkIn"|"checkOut", "time":
+  "HH:MM", "placeId"?, "reason"}`): `time` is the clock at the place; not older than 31
+  days, not in the future, one open request per person, day and kind.
+- `GET /v1/corrections` (`status`, `employeeId`, `siteId`, `from`, `to`): newest first.
+- `POST /v1/corrections/{id}/recommend` | `approve` (`{"version": n, "note"?}`) and
+  `reject` (`{"version": n, "note"}`: a reason is needed); `.../withdraw` by whoever
+  filed it or the person it is for, while it waits.
+
+Approving adds a punch made by the server (marked `corrected`, on no phone) only if the
+person's day would still be in → (break) → out, counting a session left open the evening
+before; otherwise the answer is 422 and the request stays open. The worker then works the
+day out again.
+
+**Overtime.** On a finished day, overtime the rules say needs approval is `pending`
+(`overtimeState` on the day). `GET /v1/overtime[?state=pending|approved|rejected&siteId=]`
+lists those days. `POST /v1/overtime/{dayId}/approve` (`{"version": n, "minutes"?,
+"note"?}`: 1 up to that day's overtime, all of it if left out; fresh two-factor code) and
+`/reject` decide it, finally and never your own. The day is worked out again at once, so
+`payableMinutes` is right in the answer. Decisions can't be changed or deleted, not even
+in the database.
+
 ## What a phone keeps (roster) and which phone is whose
 
 `GET /v1/sync/roster` gives the signed-in person one snapshot of what they may see:
@@ -299,8 +328,9 @@ send it back as `If-None-Match` and an unchanged roster is `304 Not Modified`.
 person's own phone (one person per phone; the devices list shows `boundUserId`).
 
 To try the phone app against a throwaway company, `scripts/seed_e2e.py` makes a
-site, a shift, a project and one staff account `e2e.staff`. You give it the
-password in `TRUSTPUNCH_TEST_PASSWORD`; it never prints it. It refuses a database
+site, a shift, a project, a staff account `e2e.staff` and a site manager
+`e2e.manager`. You give it the password in `TRUSTPUNCH_TEST_PASSWORD` (the same
+for both); it never prints it. It refuses a database
 that already has accounts (use a fresh, empty file) or the normal one.
 
 ## Consent and face data
@@ -364,7 +394,8 @@ migrations/          Alembic: 0001 schema before migrations, 0002 tenants, 0003 
                      0010 consent records and sealed face templates,
                      0011 punches know the roster person and site,
                      0012 attendance rule sets and their published versions,
-                     0013 the job list and the computed days
+                     0013 the job list and the computed days,
+                     0014 correction requests, overtime decisions, punches the server makes
 app/worker.py        the background worker (python -m app.worker)
 ```
 

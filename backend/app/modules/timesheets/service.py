@@ -21,7 +21,7 @@ from sqlalchemy import ColumnElement, Connection, RowMapping
 
 from app.core import pagination, svc
 from app.core.actor import By
-from app.core.domain import Invalid, NotFound, VersionConflict
+from app.core.domain import Conflict, Invalid, NotFound, VersionConflict
 from app.core.errors import ApiError
 from app.core.ids import new_id
 from app.core.sessions import state_after
@@ -52,8 +52,26 @@ FINAL_NOT = ("in_progress", "pending")
 # ------------------------------------------------------------ working out
 
 
-def _fields(person: RowMapping, item: policy.DayBuild, now: str) -> dict[str, Any]:
+def _overtime(
+    item: policy.DayBuild, minutes: int, decision: RowMapping | None
+) -> tuple[str, int | None]:
+    """(none | pending | approved | rejected, the minutes approved). Overtime
+    needs a decision only where the rules say it is paid on approval."""
+    if minutes <= 0 or not item.applied.rules.overtime.requires_approval:
+        return "none", None
+    if decision is None:
+        return "pending", None
+    return ("approved", decision["minutes"]) if decision["approved"] else ("rejected", 0)
+
+
+def _fields(
+    person: RowMapping,
+    item: policy.DayBuild,
+    now: str,
+    decision: RowMapping | None = None,
+) -> dict[str, Any]:
     result = policy.judge(item)
+    state, approved = _overtime(item, result.overtime_minutes, decision)
     stamps = item.stamps
     punch_flags = sorted({f for s in stamps for f in s.flags})
     exceptions = sorted((set(result.flags) & ATTENTION) | set(punch_flags))
@@ -81,6 +99,8 @@ def _fields(person: RowMapping, item: policy.DayBuild, now: str) -> dict[str, An
         "rules_scope": item.applied.scope,
         "rules_number": item.applied.number,
         "live": int(item.live),
+        "overtime_state": state,
+        "overtime_approved_minutes": approved,
         "computed_at": now,
     }
 
@@ -89,7 +109,6 @@ def _fields(person: RowMapping, item: policy.DayBuild, now: str) -> dict[str, An
 _VOUCHED = (
     "status",
     "worked_minutes",
-    "payable_minutes",
     "overtime_minutes",
     "late_minutes",
     "early_leave_minutes",
@@ -120,8 +139,17 @@ def recompute_employee(
     book = book or policy.Book(conn, tenant_id)
     first_punch, last_punch = policy.window(first_day, last_day)
     rows = attendance.punches_of(conn, tenant_id, [employee_id], first_punch, last_punch)
+    decisions = repo.decisions_of(conn, tenant_id, employee_id, first_day, last_day)
     built = policy.build_days(
-        conn, tenant_id, person, first_day, last_day, rows.get(employee_id, []), book, now=moment
+        conn,
+        tenant_id,
+        person,
+        first_day,
+        last_day,
+        rows.get(employee_id, []),
+        book,
+        now=moment,
+        approved_overtime={d: r["minutes"] for d, r in decisions.items()},
     )
     have = repo.of_person(conn, tenant_id, employee_id, first_day, last_day)
     written = 0
@@ -129,7 +157,7 @@ def recompute_employee(
         old = have.get(item.day)
         if old is None and not item.stamps and item.facts.shift is None:
             continue  # nothing was expected and nothing happened
-        values = _fields(person, item, moment.isoformat())
+        values = _fields(person, item, moment.isoformat(), decisions.get(item.day))
         if old is None:
             repo.insert(
                 conn,
@@ -155,7 +183,8 @@ def recompute_employee(
                     site_id=old["site_id"],
                     detail={"employeeId": employee_id, "day": item.day},
                 )
-            repo.update(conn, old["id"], values | {"version": old["version"] + int(changed)})
+            moved = changed or old["overtime_state"] != values["overtime_state"]
+            repo.update(conn, old["id"], values | {"version": old["version"] + int(moved)})
         written += 1
     return written
 
@@ -472,5 +501,102 @@ def verify(
             "exceptions": row["exceptions"],
         },
     )
+    conn.commit()
+    return get_day(conn, tenant_id, row["id"])
+
+
+# ---------------------------------------------------------------- overtime
+
+
+def overtime_waiting(
+    conn: Connection,
+    tenant_id: str,
+    where: ColumnElement[bool],
+    *,
+    state: str,
+    site_id: str | None,
+    limit: int,
+    cursor: str | None,
+) -> tuple[list[RowMapping], str | None]:
+    """Finished days with overtime that is [state] (waiting a decision, by default),
+    newest first. Overtime still growing today is decided once the day is over."""
+    rows = repo.listing(
+        conn,
+        tenant_id,
+        where,
+        first_day=None,
+        last_day=None,
+        employee_id=None,
+        site_id=site_id,
+        status=None,
+        verified=None,
+        with_exceptions=None,
+        overtime_state=state,
+        final_only=True,
+        limit=limit,
+        after=svc.after(cursor),
+    )
+    return _page(rows, limit)
+
+
+def decide_overtime(
+    conn: Connection,
+    tenant_id: str,
+    by: By,
+    row: RowMapping,
+    version: int,
+    *,
+    approve: bool,
+    minutes: int | None,
+    note: str | None,
+) -> RowMapping:
+    """Approves some of a day's overtime, or turns it down. Final. Approved
+    minutes are at most that day's overtime, and nobody decides their own."""
+    person = employees.get(conn, tenant_id, row["employee_id"])
+    if by.user_id is not None and person["user_id"] == by.user_id:
+        raise ApiError(403, "You can't decide your own overtime", "self_approval")
+    if row["overtime_state"] in ("approved", "rejected"):
+        raise Conflict("That day's overtime has already been decided")
+    if row["overtime_state"] != "pending" or row["live"] or row["status"] in FINAL_NOT:
+        raise Invalid("There is no finished overtime waiting on that day")
+    if row["version"] != version:
+        raise VersionConflict()
+    granted = 0
+    if approve:
+        granted = row["overtime_minutes"] if minutes is None else minutes
+        if not 1 <= granted <= row["overtime_minutes"]:
+            raise Invalid(f"Approve between 1 and {row['overtime_minutes']} minutes")
+    repo.insert_decision(
+        conn,
+        {
+            "id": new_id(),
+            "tenant_id": tenant_id,
+            "employee_id": row["employee_id"],
+            "day": row["day"],
+            "approved": int(approve),
+            "minutes": granted,
+            "overtime_minutes": row["overtime_minutes"],
+            "decided_by": by.user_id,
+            "decided_at": svc.now(),
+            "note": note,
+        },
+    )
+    audit.record(
+        conn,
+        tenant_id,
+        "overtime.approved" if approve else "overtime.rejected",
+        **by.audit(),
+        object_type="attendance_day",
+        object_id=row["id"],
+        site_id=row["site_id"],
+        detail={
+            "employeeId": row["employee_id"],
+            "day": row["day"],
+            "minutes": granted,
+            "of": row["overtime_minutes"],
+        },
+    )
+    # The day is worked out again now, so what is payable is right at once.
+    recompute_employee(conn, tenant_id, row["employee_id"], row["day"], row["day"])
     conn.commit()
     return get_day(conn, tenant_id, row["id"])

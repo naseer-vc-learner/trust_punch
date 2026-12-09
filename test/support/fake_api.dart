@@ -328,6 +328,272 @@ class FakeApi extends ServerApi {
     return day;
   }
 
+  // ---- corrections and overtime
+  List<Correction> correctionList = [];
+  List<AttendanceDay> overtime = [];
+  final requests = <String>[]; // "day|type|time|reason"
+  final decisions = <String>[]; // "verb:id:version:note"
+  final stepUps = <String>[];
+  int correctionCalls = 0;
+  bool correctionsUnreachable = false; // only the requests call fails
+
+  /// Approving needs a fresh code, as for an admin with two-factor.
+  bool stepUpNeeded = false;
+  String stepUpCode = '123456';
+  bool _confirmed = false;
+
+  /// The server's code to refuse a decision with (version_conflict,
+  /// self_approval, segregation_of_duties...).
+  String? decisionRefusal;
+
+  /// What the server says when a new request is refused (a 422's words).
+  String? requestRefusal;
+
+  void _refuseDecision() {
+    final code = decisionRefusal;
+    if (code == null) return;
+    throw ServerException(
+      switch (code) {
+        'version_conflict' || 'conflict' => ServerProblem.other,
+        _ => ServerProblem.refused,
+      },
+      switch (code) {
+        'self_approval' => 'You can\'t decide your own request',
+        'segregation_of_duties' => 'Someone else has to decide this',
+        _ => 'It was changed by someone else',
+      },
+      code: code,
+    );
+  }
+
+  void _needFreshCode() {
+    if (stepUpNeeded && !_confirmed) {
+      throw const ServerException(
+        ServerProblem.stepUpRequired,
+        'Confirm with a fresh code',
+        code: 'mfa_step_up_required',
+      );
+    }
+  }
+
+  @override
+  Future<void> mfaStepUp(String accessToken, String code) async {
+    _guard();
+    _who(accessToken);
+    stepUps.add(code);
+    if (code != stepUpCode) {
+      throw const ServerException(
+        ServerProblem.refused,
+        'That code is not right',
+        code: 'mfa_code_invalid',
+      );
+    }
+    _confirmed = true;
+  }
+
+  @override
+  Future<List<Correction>> corrections(
+    String accessToken, {
+    String? status,
+  }) async {
+    _guard();
+    correctionCalls++;
+    _who(accessToken);
+    if (correctionsUnreachable) {
+      throw const ServerException(ServerProblem.unreachable, 'Not reachable');
+    }
+    return [
+      for (final c in correctionList)
+        if (status == null || c.status == status) c,
+    ];
+  }
+
+  @override
+  Future<Correction> requestCorrection(
+    String accessToken, {
+    required String day,
+    required String type,
+    required String time,
+    required String reason,
+    String? employeeId,
+    String? placeId,
+  }) async {
+    _guard();
+    _who(accessToken);
+    final refusal = requestRefusal;
+    if (refusal != null) {
+      throw ServerException(ServerProblem.invalid, refusal, code: 'invalid');
+    }
+    requests.add('$day|$type|$time|$reason');
+    final made = Correction(
+      id: 'c${correctionList.length + 1}',
+      version: 1,
+      employeeId: employeeId ?? 'e1',
+      code: 'E1',
+      name: 'Asha Nair',
+      day: day,
+      type: type,
+      at: DateTime.parse('${day}T$time:00Z'),
+      offsetMinutes: 0,
+      reason: reason,
+      status: 'pending',
+    );
+    correctionList = [made, ...correctionList];
+    return made;
+  }
+
+  Correction _changed(String id, String status, {String? note}) {
+    final old = correctionList.firstWhere((c) => c.id == id);
+    final next = Correction(
+      id: old.id,
+      version: old.version + 1,
+      employeeId: old.employeeId,
+      code: old.code,
+      name: old.name,
+      day: old.day,
+      type: old.type,
+      at: old.at,
+      offsetMinutes: old.offsetMinutes,
+      reason: old.reason,
+      status: status,
+      recommendNote: status == 'recommended' ? note : old.recommendNote,
+      decideNote: status == 'rejected' || status == 'approved'
+          ? note
+          : old.decideNote,
+    );
+    correctionList = [
+      for (final c in correctionList)
+        if (c.id == id) next else c,
+    ];
+    return next;
+  }
+
+  @override
+  Future<Correction> recommendCorrection(
+    String accessToken,
+    String id, {
+    required int version,
+    String? note,
+  }) async {
+    _guard();
+    _who(accessToken);
+    decisions.add('recommend:$id:$version:${note ?? ''}');
+    _refuseDecision();
+    return _changed(id, 'recommended', note: note);
+  }
+
+  @override
+  Future<Correction> approveCorrection(
+    String accessToken,
+    String id, {
+    required int version,
+    String? note,
+  }) async {
+    _guard();
+    _who(accessToken);
+    _needFreshCode();
+    decisions.add('approve:$id:$version:${note ?? ''}');
+    _refuseDecision();
+    return _changed(id, 'approved', note: note);
+  }
+
+  @override
+  Future<Correction> rejectCorrection(
+    String accessToken,
+    String id, {
+    required int version,
+    required String note,
+  }) async {
+    _guard();
+    _who(accessToken);
+    decisions.add('reject:$id:$version:$note');
+    _refuseDecision();
+    return _changed(id, 'rejected', note: note);
+  }
+
+  @override
+  Future<Correction> withdrawCorrection(String accessToken, String id) async {
+    _guard();
+    _who(accessToken);
+    decisions.add('withdraw:$id');
+    _refuseDecision();
+    return _changed(id, 'withdrawn');
+  }
+
+  @override
+  Future<List<AttendanceDay>> overtimeDays(
+    String accessToken, {
+    String state = 'pending',
+  }) async {
+    _guard();
+    _who(accessToken);
+    return [
+      for (final d in overtime)
+        if (d.overtimeState == state) d,
+    ];
+  }
+
+  AttendanceDay _decided(String id, String state, int minutes) {
+    final old = overtime.firstWhere((d) => d.id == id);
+    overtime = [
+      for (final d in overtime)
+        if (d.id != id) d,
+    ];
+    return AttendanceDay(
+      id: old.id,
+      version: old.version + 1,
+      employeeId: old.employeeId,
+      code: old.code,
+      name: old.name,
+      day: old.day,
+      status: old.status,
+      workedMinutes: old.workedMinutes,
+      overtimeMinutes: old.overtimeMinutes,
+      lateMinutes: old.lateMinutes,
+      punchCount: old.punchCount,
+      state: old.state,
+      flags: old.flags,
+      exceptions: old.exceptions,
+      live: old.live,
+      verified: old.verified,
+      reopened: old.reopened,
+      payableMinutes: 480 + minutes,
+      overtimeState: state,
+      overtimeApprovedMinutes: minutes,
+    );
+  }
+
+  @override
+  Future<AttendanceDay> approveOvertime(
+    String accessToken,
+    String dayId, {
+    required int version,
+    int? minutes,
+    String? note,
+  }) async {
+    _guard();
+    _who(accessToken);
+    _needFreshCode();
+    decisions.add('approve-overtime:$dayId:$version:${minutes ?? 'all'}');
+    _refuseDecision();
+    final all = overtime.firstWhere((d) => d.id == dayId).overtimeMinutes;
+    return _decided(dayId, 'approved', minutes ?? all);
+  }
+
+  @override
+  Future<AttendanceDay> rejectOvertime(
+    String accessToken,
+    String dayId, {
+    required int version,
+    String? note,
+  }) async {
+    _guard();
+    _who(accessToken);
+    decisions.add('reject-overtime:$dayId:$version:${note ?? ''}');
+    _refuseDecision();
+    return _decided(dayId, 'rejected', 0);
+  }
+
   @override
   Future<ServerMeta> meta() async {
     _guard();

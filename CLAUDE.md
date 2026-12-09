@@ -208,6 +208,18 @@ in the console; release builds collect nothing.
   = abandoned), so night shifts are one day. No worker running = days stop
   updating. The connected app's "Today" and "To check" tabs and the worker's
   "My last 7 days" read them (`connected/features/timesheets/`).
+- **Corrections and overtime are approvals with no self-approval.**
+  `backend/app/modules/corrections` (supervisor recommends, manager approves,
+  recommending is a step not a gate; nobody decides a request about
+  themselves, one they filed, or approves one they recommended; approving
+  needs a fresh two-factor code from anyone who has two-factor on) and
+  `timesheets.decide_overtime` (minutes 1..that day's overtime, final, also
+  by database triggers). Approving a correction goes through
+  `attendance.add_corrected_punch`: a server-made punch with no device, only
+  if the day stays in → out valid (the evening before counted, so night
+  shifts work). The phone: "Fix a missed punch" on the worker home, an
+  "Approvals" tab by permission (`connected/features/approvals/`), and
+  `withStepUp` for the code box.
 - **Day maths exists three times and is held together by
   `contracts/policy-cases/`:** the server (`modules/policy/engine.py`), the
   connected app (`connected/policy/day_rules.dart`) and, for the default

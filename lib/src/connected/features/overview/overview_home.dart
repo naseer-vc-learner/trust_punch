@@ -5,6 +5,7 @@ import '../../core/api/server_api.dart';
 import '../../core/session/auth_session.dart';
 import '../../rbac/permissions.dart';
 import '../../sync/roster_sync.dart';
+import '../approvals/approvals_view.dart';
 import '../privacy/privacy_section.dart';
 import '../profile/profile_tab.dart';
 import '../timesheets/exception_queue.dart';
@@ -51,6 +52,7 @@ class _OverviewHomeState extends State<OverviewHome> {
     'overview',
     if (permissions.contains('attendance.live')) 'live',
     if (permissions.contains('attendance.verify')) 'check',
+    if (ApprovalsView.applies(permissions)) 'approvals',
     'profile',
   ];
 
@@ -66,6 +68,7 @@ class _OverviewHomeState extends State<OverviewHome> {
           'overview' => widget.heading,
           'live' => 'Today',
           'check' => 'To check',
+          'approvals' => 'Approvals',
           _ => 'Profile',
         }),
       ),
@@ -76,6 +79,11 @@ class _OverviewHomeState extends State<OverviewHome> {
         ),
         'live' => LiveBoardView(api: widget.api, session: widget.session),
         'check' => ExceptionQueue(api: widget.api, session: widget.session),
+        'approvals' => ApprovalsView(
+          api: widget.api,
+          session: widget.session,
+          permissions: me?.permissions ?? const [],
+        ),
         _ => ProfileTab(
           session: widget.session,
           rosterSync: widget.rosterSync,
@@ -103,6 +111,11 @@ class _OverviewHomeState extends State<OverviewHome> {
                 icon: Icon(Icons.fact_check_outlined),
                 selectedIcon: Icon(Icons.fact_check),
                 label: 'To check',
+              ),
+              'approvals' => const NavigationDestination(
+                icon: Icon(Icons.approval_outlined),
+                selectedIcon: Icon(Icons.approval),
+                label: 'Approvals',
               ),
               _ => const NavigationDestination(
                 icon: Icon(Icons.person_outline),

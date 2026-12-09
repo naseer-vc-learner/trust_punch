@@ -17,6 +17,8 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import Connection, RowMapping
 
 from app.core import sessions
+from app.core.domain import Invalid
+from app.core.ids import new_id
 from app.modules.employees import service as employees
 from app.modules.org import service as org
 from app.modules.outbox import service as outbox
@@ -59,24 +61,33 @@ def punches_of(
     return found
 
 
-def _carried(
-    conn: Connection, tenant: str, worker_id: str, day: str, rows: list[RowMapping]
+def _carry(
+    evening: list[RowMapping], rows: list[RowMapping], first: datetime | None = None
 ) -> tuple[str, str | None]:
-    """How a day opens: (the state a session left open the evening before is in,
-    the phone holding it). A night shift's check-out is the first punch of the
-    next morning, so a day is not read alone."""
-    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-    evening = repo.day_rows(conn, tenant, worker_id, before)
+    """How a day opens, given the evening before and the day so far: (the state
+    a session left open is in, the phone holding it). A night shift's check-out
+    is the first punch of the next morning, so a day is not read alone."""
     if not evening:
         return "off", None
     tail = evening[-1]
-    # Measured to the day's first punch, or to now when it has none yet.
-    until = datetime.fromisoformat(rows[0]["at_utc"]) if rows else _now()
+    # Measured to the day's first punch (or [first], a punch about to be added),
+    # or to now when it has none yet.
+    if first is not None:
+        until = first
+    else:
+        until = datetime.fromisoformat(rows[0]["at_utc"]) if rows else _now()
     gap = (until - datetime.fromisoformat(tail["at_utc"])).total_seconds()
     state = sessions.carried(tail["type"], gap)
     if state == "off":
         return "off", None
     return state, checks.session_phones(evening)[1]
+
+
+def _carried(
+    conn: Connection, tenant: str, worker_id: str, day: str, rows: list[RowMapping]
+) -> tuple[str, str | None]:
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    return _carry(repo.day_rows(conn, tenant, worker_id, before), rows)
 
 
 class _Roster:
@@ -139,6 +150,146 @@ def _is_same(existing: RowMapping, tenant: str, device_id: str, p: PunchIn) -> b
         and existing["at_utc"] == p.at.astimezone(UTC).isoformat()
         and existing["worker_id"] == p.workerId
     )
+
+
+def reflag(conn: Connection, tenant: str, days: set[tuple[str, str]]) -> None:
+    """Reads each (worker id, day) afresh, and the morning after it, and sets the
+    findings that depend on the whole day: a punch out of order, one made on a
+    different phone than the session began on. A gap that a later piece filled
+    in must not leave its flag behind."""
+    recheck = days | {(w, (date.fromisoformat(d) + timedelta(days=1)).isoformat()) for w, d in days}
+    for worker_id, day in sorted(recheck):
+        rows = repo.day_rows(conn, tenant, worker_id, day)
+        if not rows:
+            continue
+        marks: dict[int, list[str]] = {}
+        carry, carried_phone = _carried(conn, tenant, worker_id, day, rows)
+        bad = checks.first_out_of_order([r["type"] for r in rows], carry)
+        if bad is not None:
+            marks.setdefault(bad, []).append(checks.OUT_OF_ORDER)
+        other, _ = checks.session_phones(rows, carried_phone)
+        for i in other:
+            marks.setdefault(i, []).append(checks.OTHER_PHONE)
+        for i, row in enumerate(rows):
+            merged = row["flags"]
+            for flag in (checks.OUT_OF_ORDER, checks.OTHER_PHONE):
+                merged = checks.remove_flag(merged, flag)
+            for flag in marks.get(i, []):
+                merged = checks.add_flag(merged, flag)
+            if merged != row["flags"]:
+                repo.set_flags(conn, row["id"], merged)
+
+
+def _replaced_by(rows: list[RowMapping], kind: str, at: datetime) -> RowMapping | None:
+    """The punch an approved correction takes the place of, as in the demo app.
+
+    A check-out replaces the closing punch of the session its time falls in
+    (usually an automatic one): the session starts at the last check-in at or
+    before it, and ends at the first check-out after that. A check-in replaces
+    the next punch only if that is itself a check-in (the worker checked in
+    late and the start is moving earlier). Otherwise nothing is replaced.
+    """
+    times = [datetime.fromisoformat(r["at_utc"]) for r in rows]
+    if kind == "checkOut":
+        start: datetime | None = None
+        for r, t in zip(rows, times, strict=True):
+            if r["type"] == "checkIn" and t <= at:
+                start = t
+        if start is None:
+            return None
+        for r, t in zip(rows, times, strict=True):
+            if r["type"] == "checkOut" and t > start:
+                return r
+        return None
+    for r, t in zip(rows, times, strict=True):
+        if t > at:
+            return r if r["type"] == "checkIn" else None
+    return None
+
+
+def add_corrected_punch(
+    conn: Connection,
+    tenant_id: str,
+    person: RowMapping,
+    *,
+    kind: str,
+    at: datetime,
+    offset_minutes: int,
+    place: RowMapping,
+) -> tuple[str, str | None]:
+    """Adds the punch an approved correction describes, setting aside the one it
+    replaces. Returns (the new punch's id, the replaced one's id or None).
+
+    Refused (nothing written) when the person's day would no longer follow in →
+    (break) → out, with a session left open the evening before counted. No
+    commit: the caller's decision and this punch stand or fall together.
+    """
+    if kind not in ("checkIn", "checkOut"):
+        raise Invalid("Only a check-in or a check-out can be corrected")
+    local_day = (at + timedelta(minutes=offset_minutes)).date().isoformat()
+    rows = repo.person_day_rows(conn, tenant_id, person["id"], local_day)
+    before = (date.fromisoformat(local_day) - timedelta(days=1)).isoformat()
+    evening = repo.person_day_rows(conn, tenant_id, person["id"], before)
+    replaced = _replaced_by(rows, kind, at)
+
+    kept = [r for r in rows if replaced is None or r["id"] != replaced["id"]]
+    timeline = sorted(
+        [(datetime.fromisoformat(r["at_utc"]), r["type"]) for r in kept] + [(at, kind)],
+        key=lambda x: x[0],
+    )
+    state, _ = _carry(evening, kept, timeline[0][0])
+    if checks.first_out_of_order([t for _, t in timeline], state) is not None:
+        raise Invalid("This correction does not fit the punches of that day")
+
+    zone = org.list_geofences(conn, tenant_id, place["id"])
+    lat, lng = (zone[0]["lat"], zone[0]["lng"]) if zone else (0.0, 0.0)
+    worker_id = (
+        replaced["worker_id"]
+        if replaced is not None
+        else repo.latest_worker_id(conn, tenant_id, person["id"]) or person["code"]
+    )
+    punch_id = new_id()
+    now = _now()
+    repo.insert_punch(
+        conn,
+        {
+            "id": punch_id,
+            "tenant_id": tenant_id,
+            "device_id": None,  # made by the server for an approved request, on no phone
+            "worker_id": worker_id,
+            "employee_id": person["code"],
+            "worker_name": person["name"],
+            "site_id": place["id"],
+            "site_name": place["name"],
+            "type": kind,
+            "at_utc": at.astimezone(UTC).isoformat(),
+            "offset_minutes": offset_minutes,
+            "local_day": local_day,
+            "lat": lat,
+            "lng": lng,
+            "distance": 0.0,
+            "auto": 0,
+            "corrected": 1,
+            "clock_suspect": 0,
+            "replaces": replaced["id"] if replaced is not None else None,
+            "received_at": now.isoformat(),
+            "clock_skew_s": 0.0,
+            "flags": "",
+            "via": None,
+            "person_id": person["id"],
+            "place_id": place["id"],
+            "rooted": 0,
+            "mock_location": 0,
+            "match_margin": None,
+        },
+    )
+    if replaced is not None:
+        repo.supersede(conn, tenant_id, replaced["id"], punch_id)
+    reflag(conn, tenant_id, {(r["worker_id"], local_day) for r in rows} | {(worker_id, local_day)})
+    day_before = (date.fromisoformat(local_day) - timedelta(days=1)).isoformat()
+    day_after = (date.fromisoformat(local_day) + timedelta(days=1)).isoformat()
+    outbox.enqueue_employee(conn, tenant_id, person["id"], day_before, day_after)
+    return punch_id, replaced["id"] if replaced is not None else None
 
 
 def upload(conn: Connection, device: RowMapping, batch: PunchBatch) -> UploadResult:
@@ -245,31 +396,7 @@ def upload(conn: Connection, device: RowMapping, batch: PunchBatch) -> UploadRes
         # The day as the company now holds it, from every phone: a punch that
         # breaks the sequence is flagged (e.g. checked in on two phones).
         # Also the morning after: what is open tonight decides how it starts.
-        recheck = days | {
-            (w, (date.fromisoformat(d) + timedelta(days=1)).isoformat()) for w, d in days
-        }
-        for worker_id, day in sorted(recheck):
-            rows = repo.day_rows(conn, tenant, worker_id, day)
-            if not rows:
-                continue
-            marks: dict[int, list[str]] = {}
-            carry, carried_phone = _carried(conn, tenant, worker_id, day, rows)
-            bad = checks.first_out_of_order([r["type"] for r in rows], carry)
-            if bad is not None:
-                marks.setdefault(bad, []).append(checks.OUT_OF_ORDER)
-            other, _ = checks.session_phones(rows, carried_phone)
-            for i in other:
-                marks.setdefault(i, []).append(checks.OTHER_PHONE)
-            # Read the day afresh each time: a gap that a later piece filled in
-            # (a week sent in parts) must not leave its flag behind.
-            for i, row in enumerate(rows):
-                merged = row["flags"]
-                for flag in (checks.OUT_OF_ORDER, checks.OTHER_PHONE):
-                    merged = checks.remove_flag(merged, flag)
-                for flag in marks.get(i, []):
-                    merged = checks.add_flag(merged, flag)
-                if merged != row["flags"]:
-                    repo.set_flags(conn, row["id"], merged)
+        reflag(conn, tenant, days)
         for employee_id, (first, last) in outbox.employees_touched(people).items():
             before = (date.fromisoformat(first) - timedelta(days=1)).isoformat()
             after = (date.fromisoformat(last) + timedelta(days=1)).isoformat()

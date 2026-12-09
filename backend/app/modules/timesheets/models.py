@@ -57,6 +57,9 @@ attendance_days = sa.Table(
     sa.Column("rules_scope", sa.Text, nullable=False),  # which rule set judged it
     sa.Column("rules_number", sa.Integer),  # its published version; NULL: the built-in rules
     sa.Column("live", sa.Integer, nullable=False, server_default="0"),  # a session still runs
+    # none | pending | approved | rejected: overtime needing a decision, and what it was.
+    sa.Column("overtime_state", sa.Text, nullable=False, server_default="none"),
+    sa.Column("overtime_approved_minutes", sa.Integer),
     sa.Column("computed_at", sa.Text, nullable=False),
     sa.Column("verified_at", sa.Text),
     sa.Column("verified_by", sa.Text),  # the user
@@ -81,4 +84,33 @@ day_sweeps = sa.Table(
         primary_key=True,
     ),
     sa.Column("swept_through", sa.Text, nullable=False),
+)
+
+# A manager's decision on one person's overtime for one day. Final: the database
+# refuses to change or remove it. `minutes` is what was approved (0: turned down),
+# so hours changed later cannot raise it.
+overtime_decisions = sa.Table(
+    "overtime_decisions",
+    metadata,
+    sa.Column("id", sa.Text, primary_key=True),
+    sa.Column(
+        "tenant_id",
+        sa.Text,
+        sa.ForeignKey("tenants.id", name="fk_overtime_decisions_tenant_id_tenants"),
+        nullable=False,
+    ),
+    sa.Column(
+        "employee_id",
+        sa.Text,
+        sa.ForeignKey("employees.id", name="fk_overtime_decisions_employee_id_employees"),
+        nullable=False,
+    ),
+    sa.Column("day", sa.Text, nullable=False),
+    sa.Column("approved", sa.Integer, nullable=False),
+    sa.Column("minutes", sa.Integer, nullable=False),
+    sa.Column("overtime_minutes", sa.Integer, nullable=False),  # what there was to approve
+    sa.Column("decided_by", sa.Text),  # the user; NULL: the operator
+    sa.Column("decided_at", sa.Text, nullable=False),
+    sa.Column("note", sa.Text),
+    sa.UniqueConstraint("tenant_id", "employee_id", "day", name="uq_overtime_decisions_person_day"),
 )
