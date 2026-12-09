@@ -33,7 +33,14 @@ from app.modules.privacy.notices import NOTICES
 from app.modules.roles import service as roles
 from app.modules.shifts import service as shifts
 from app.modules.users import service as users
-from tests.helpers import make_employee, make_project, make_site, make_user, signed_in
+from tests.helpers import (
+    make_employee,
+    make_project,
+    make_site,
+    make_team,
+    make_user,
+    signed_in,
+)
 
 client = TestClient(create_app())
 T2 = "t2"
@@ -43,7 +50,7 @@ TABLES = (
     "regions sites geofences teams departments projects project_sites jobs agencies "
     "agency_documents employees employee_assignments users role_assignments shift_templates "
     "shift_assignments weekly_offs holidays devices consents face_templates user_mfa "
-    "sessions pair_codes policies policy_versions attendance_days day_sweeps outbox_jobs"
+    "sessions pair_codes policies policy_versions attendance_days day_sweeps outbox_jobs corrections overtime_decisions"
 ).split()
 
 
@@ -138,6 +145,14 @@ def _world() -> dict[str, str]:
             " VALUES ('t2-day', 't2', ?, '2026-01-05', 'present', 480, 480, 0, 0, 0, 0, 2, 'off',"
             " 'missing_check_out', 'missing_check_out', 'default', 'x', ?, ?)",
             (person["id"], site["id"], ids["team_id"]),
+        )
+        ids["correction_id"] = "t2-correction"
+        conn.exec_driver_sql(
+            "INSERT INTO corrections (id, tenant_id, employee_id, day, type, at_utc,"
+            " offset_minutes, place_id, site_id, team_id, reason, status, created_at)"
+            " VALUES ('t2-correction', 't2', ?, '2026-01-05', 'checkOut',"
+            " '2026-01-05T12:00:00+00:00', 240, ?, ?, ?, 'Forgot to punch out', 'pending', 'x')",
+            (person["id"], site["id"], site["id"], ids["team_id"]),
         )
         code, _ = devices.new_pair_code(conn, T2, OPERATOR)
         ids["device_id"], ids["device_token"] = devices.pair_device(
@@ -288,6 +303,11 @@ def sweep(i: dict[str, str]) -> list[tuple[str, str, dict | None]]:
         ("PATCH", "/v1/policies/{policy_id}", {"name": "x"}),
         ("POST", "/v1/policies/{policy_id}/publish", {"effectiveFrom": "2027-02-01", "version": 3}),
         ("POST", "/v1/attendance/days/{day_id}/verify", {"version": 1, "note": "x"}),
+        ("POST", "/v1/corrections/{correction_id}/approve", {"version": 1}),
+        ("POST", "/v1/corrections/{correction_id}/reject", {"version": 1, "note": "no"}),
+        ("POST", "/v1/corrections/{correction_id}/withdraw", None),
+        ("POST", "/v1/overtime/{day_id}/approve", {"version": 1}),
+        ("POST", "/v1/overtime/{day_id}/reject", {"version": 1}),
     ]
 
 
@@ -295,6 +315,8 @@ def sweep(i: dict[str, str]) -> list[tuple[str, str, dict | None]]:
 # id has no meaning there (it is looked up among their own sessions).
 EXEMPT = {
     ("DELETE", "/v1/me/sessions/{session_id}"),
+    # Only a supervisor may recommend, so it has its own test below.
+    ("POST", "/v1/corrections/{correction_id}/recommend"),
 }
 
 
@@ -450,6 +472,17 @@ def test_naming_the_other_companys_ids_in_a_body_is_refused(root, theirs):
     assert snapshot() == before, "a request changed the other company's data"
 
 
+def test_a_supervisor_cannot_recommend_the_other_companys_correction(clock, theirs):
+    before = theirs.pop("_before")
+    team = make_team("Crew", make_site("Gate"))
+    h = signed_in(client, clock, "sup", ("supervisor", "team", team))
+    r = client.post(
+        f"/v1/corrections/{theirs['correction_id']}/recommend", headers=h, json={"version": 1}
+    )
+    assert r.status_code == 404
+    assert snapshot() == before
+
+
 def test_lists_do_not_show_the_other_company(root, theirs):
     ids = {v for k, v in theirs.items() if not k.startswith("_")}
     for path in (
@@ -459,6 +492,7 @@ def test_lists_do_not_show_the_other_company(root, theirs):
         "/v1/audit-events", "/v1/sync/roster", "/v1/privacy/notices", "/v1/tenant",
         "/v1/roles", "/v1/policies", "/v1/sync/config", "/v1/attendance/live",
         "/v1/attendance/exceptions", "/v1/attendance/days?from=2026-01-01&to=2026-01-31",
+        "/v1/corrections", "/v1/overtime", "/v1/overtime?state=approved",
     ):  # fmt: skip
         r = client.get(path, headers=root)
         assert r.status_code == 200, (path, r.status_code)

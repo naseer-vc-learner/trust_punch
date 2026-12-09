@@ -13,6 +13,8 @@ String messageFor(ServerException e) => switch (e.problem) {
   ServerProblem.passwordChangeRequired => 'Choose your own password first.',
   ServerProblem.mfaSetupRequired =>
     'Two-factor sign-in has to be set up first.',
+  ServerProblem.stepUpRequired =>
+    'Please confirm with a code from your authenticator app.',
   ServerProblem.invalid || ServerProblem.refused => e.message,
   _ => 'Something went wrong. Try again.',
 };

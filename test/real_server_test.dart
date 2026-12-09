@@ -27,6 +27,10 @@ final _code = Platform.environment['TRUSTPUNCH_PAIR_CODE'];
 final _user = Platform.environment['TRUSTPUNCH_TEST_USER'];
 final _password = Platform.environment['TRUSTPUNCH_TEST_PASSWORD'];
 
+/// The seed script's site manager (same password as the staff account).
+final _manager =
+    Platform.environment['TRUSTPUNCH_TEST_MANAGER'] ?? 'e2e.manager';
+
 void main() {
   test(
     'pair, upload a day, resend it, and see the server flag a bad fix',
@@ -448,6 +452,135 @@ void main() {
         session.authorized((t) => api.verifyDay(t, 'made-up', version: 1)),
         refused(),
       );
+    },
+    skip: _server == null || _user == null || _password == null
+        ? 'Set TRUSTPUNCH_TEST_SERVER and the seed script\'s user and password to run'
+        : false,
+  );
+
+  test(
+    'she asks for a fix, her manager approves it, and the server fixes her day',
+    () async {
+      final api = ServerApi(baseUrl: Uri.parse(_server!));
+      final worker = AuthSession(api: api, store: MemorySessionStore());
+      await worker.signIn(_user!, _password!);
+      final manager = AuthSession(api: api, store: MemorySessionStore());
+      await manager.signIn(_manager, _password!);
+      String key(DateTime d) =>
+          '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+          '${d.day.toString().padLeft(2, '0')}';
+      final n = DateTime.now();
+      final fixDay = key(n.subtract(const Duration(days: 3)));
+      final takenBackDay = key(n.subtract(const Duration(days: 4)));
+
+      Matcher refused() => throwsA(
+        isA<ServerException>().having(
+          (e) => e.problem,
+          'problem',
+          ServerProblem.refused,
+        ),
+      );
+
+      // She asks to fix a forgotten check-in; nothing changes yet.
+      final asked = await worker.authorized(
+        (t) => api.requestCorrection(
+          t,
+          day: fixDay,
+          type: 'checkIn',
+          time: '08:00',
+          reason: 'e2e: forgot to check in',
+        ),
+      );
+      expect(asked.status, 'pending');
+      expect(asked.localTime, '08:00');
+      final mine = await worker.authorized((t) => api.corrections(t));
+      expect(mine.map((c) => c.id), contains(asked.id));
+
+      // She cannot decide, recommend, or read the overtime queue herself.
+      await expectLater(
+        worker.authorized(
+          (t) => api.approveCorrection(t, asked.id, version: 1),
+        ),
+        refused(),
+      );
+      await expectLater(
+        worker.authorized(
+          (t) => api.recommendCorrection(t, asked.id, version: 1),
+        ),
+        refused(),
+      );
+      await expectLater(
+        worker.authorized((t) => api.overtimeDays(t)),
+        refused(),
+      );
+
+      // She can take one back.
+      final spare = await worker.authorized(
+        (t) => api.requestCorrection(
+          t,
+          day: takenBackDay,
+          type: 'checkOut',
+          time: '17:00',
+          reason: 'e2e: changed my mind',
+        ),
+      );
+      final back = await worker.authorized(
+        (t) => api.withdrawCorrection(t, spare.id),
+      );
+      expect(back.status, 'withdrawn');
+
+      // The manager sees hers, and approves it. A stale version is refused.
+      final waiting = await manager.authorized((t) => api.corrections(t));
+      final theirs = waiting.firstWhere((c) => c.id == asked.id);
+      expect(theirs.name, isNotEmpty);
+      await expectLater(
+        manager.authorized(
+          (t) =>
+              api.approveCorrection(t, asked.id, version: theirs.version + 5),
+        ),
+        throwsA(
+          isA<ServerException>().having(
+            (e) => e.code,
+            'code',
+            'version_conflict',
+          ),
+        ),
+      );
+      final done = await manager.authorized(
+        (t) => api.approveCorrection(
+          t,
+          asked.id,
+          version: theirs.version,
+          note: 'e2e: checked',
+        ),
+      );
+      expect(done.status, 'approved');
+      expect(done.decideNote, 'e2e: checked');
+      // Decisions are final.
+      await expectLater(
+        manager.authorized(
+          (t) => api.rejectCorrection(
+            t,
+            asked.id,
+            version: done.version,
+            note: 'too late',
+          ),
+        ),
+        throwsA(isA<ServerException>()),
+      );
+
+      // Overtime waiting for the manager reads fine (there may be none).
+      await manager.authorized((t) => api.overtimeDays(t));
+
+      // After the worker has run once (`python -m app.worker --once`), her day
+      // shows the corrected check-in.
+      if (Platform.environment['TRUSTPUNCH_EXPECT_CORRECTION'] == '1') {
+        final days = await worker.authorized(
+          (t) => api.attendanceDays(t, from: fixDay, to: fixDay),
+        );
+        expect(days.single.punchCount, 1);
+        expect(days.single.flags, contains('corrected'));
+      }
     },
     skip: _server == null || _user == null || _password == null
         ? 'Set TRUSTPUNCH_TEST_SERVER and the seed script\'s user and password to run'

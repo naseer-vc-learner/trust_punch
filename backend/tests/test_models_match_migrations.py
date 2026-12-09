@@ -8,6 +8,7 @@ from alembic.runtime.migration import MigrationContext
 import app.modules.agencies.models
 import app.modules.audit.models
 import app.modules.auth.models
+import app.modules.corrections.models
 import app.modules.devices.models
 import app.modules.employees.models
 import app.modules.jobs.models

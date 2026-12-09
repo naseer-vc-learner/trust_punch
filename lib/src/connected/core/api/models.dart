@@ -246,6 +246,9 @@ class AttendanceDay {
     required this.verified,
     required this.reopened,
     this.verifyNote,
+    this.payableMinutes = 0,
+    this.overtimeState = 'none',
+    this.overtimeApprovedMinutes,
   });
 
   factory AttendanceDay.fromJson(Map<String, dynamic> j) => AttendanceDay(
@@ -267,6 +270,9 @@ class AttendanceDay {
     verified: j['verified'] == true,
     reopened: j['reopenedAt'] != null,
     verifyNote: j['verifyNote'] as String?,
+    payableMinutes: (j['payableMinutes'] as num?)?.toInt() ?? 0,
+    overtimeState: '${j['overtimeState'] ?? 'none'}',
+    overtimeApprovedMinutes: (j['overtimeApprovedMinutes'] as num?)?.toInt(),
   );
 
   final String id;
@@ -301,6 +307,86 @@ class AttendanceDay {
   /// It was verified, then changed, so the verification was withdrawn.
   final bool reopened;
   final String? verifyNote;
+
+  /// What is paid: up to the ordinary day, plus any overtime approved.
+  final int payableMinutes;
+
+  /// none | pending (waiting for a decision) | approved | rejected.
+  final String overtimeState;
+
+  /// How many of [overtimeMinutes] were approved, once decided.
+  final int? overtimeApprovedMinutes;
+}
+
+/// A request to fix a missed check-in or check-out.
+class Correction {
+  const Correction({
+    required this.id,
+    required this.version,
+    required this.employeeId,
+    required this.code,
+    required this.name,
+    required this.day,
+    required this.type,
+    required this.at,
+    required this.offsetMinutes,
+    required this.reason,
+    required this.status,
+    this.recommendNote,
+    this.decideNote,
+  });
+
+  factory Correction.fromJson(Map<String, dynamic> j) => Correction(
+    id: '${j['id']}',
+    version: (j['version'] as num?)?.toInt() ?? 1,
+    employeeId: '${j['employeeId']}',
+    code: '${j['code'] ?? ''}',
+    name: '${j['name'] ?? ''}',
+    day: '${j['day']}',
+    type: '${j['type']}',
+    at: DateTime.parse('${j['at']}').toUtc(),
+    offsetMinutes: (j['offsetMinutes'] as num?)?.toInt() ?? 0,
+    reason: '${j['reason'] ?? ''}',
+    status: '${j['status']}',
+    recommendNote: j['recommendNote'] as String?,
+    decideNote: j['decideNote'] as String?,
+  );
+
+  final String id;
+
+  /// Send it back when deciding: a request that changed meanwhile is refused.
+  final int version;
+  final String employeeId;
+  final String code;
+  final String name;
+
+  /// `YYYY-MM-DD`, the day it is about.
+  final String day;
+
+  /// checkIn | checkOut.
+  final String type;
+
+  /// When it really happened (UTC).
+  final DateTime at;
+
+  /// Minutes the place is ahead of UTC.
+  final int offsetMinutes;
+  final String reason;
+
+  /// pending | recommended | approved | rejected | withdrawn.
+  final String status;
+  final String? recommendNote;
+  final String? decideNote;
+
+  /// `HH:MM` on the clock at the place.
+  String get localTime {
+    final t = at.add(Duration(minutes: offsetMinutes));
+    return '${t.hour.toString().padLeft(2, '0')}:'
+        '${t.minute.toString().padLeft(2, '0')}';
+  }
+
+  /// Still waiting for someone, so it can be taken back.
+  bool get open => status == 'pending' || status == 'recommended';
 }
 
 /// Someone on the live board.

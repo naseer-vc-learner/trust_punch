@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy import ColumnElement, Connection, RowMapping
 
 from .models import attendance_days as D
-from .models import day_sweeps
+from .models import day_sweeps, overtime_decisions
 
 
 def reached(
@@ -80,6 +80,7 @@ def listing(
     status: str | None,
     verified: bool | None,
     with_exceptions: bool | None,
+    overtime_state: str | None = None,
     final_only: bool,
     limit: int,
     after: tuple[str, ...] | None,
@@ -100,6 +101,8 @@ def listing(
         query = query.where(D.c.verified_at.is_not(None) if verified else D.c.verified_at.is_(None))
     if with_exceptions is not None:
         query = query.where(D.c.exceptions != "" if with_exceptions else D.c.exceptions == "")
+    if overtime_state is not None:
+        query = query.where(D.c.overtime_state == overtime_state)
     if final_only:
         query = query.where(D.c.live == 0, D.c.status.not_in(("in_progress", "pending")))
     if after is not None:
@@ -152,3 +155,20 @@ def set_swept(conn: Connection, tenant_id: str, day: str) -> None:
     )
     if changed.rowcount == 0:
         conn.execute(sa.insert(day_sweeps).values(tenant_id=tenant_id, swept_through=day))
+
+
+def decisions_of(
+    conn: Connection, tenant_id: str, employee_id: str, first_day: str, last_day: str
+) -> dict[str, RowMapping]:
+    rows = conn.execute(
+        sa.select(overtime_decisions).where(
+            overtime_decisions.c.tenant_id == tenant_id,
+            overtime_decisions.c.employee_id == employee_id,
+            overtime_decisions.c.day.between(first_day, last_day),
+        )
+    ).mappings()
+    return {r["day"]: r for r in rows}
+
+
+def insert_decision(conn: Connection, values: dict[str, Any]) -> None:
+    conn.execute(sa.insert(overtime_decisions).values(**values))

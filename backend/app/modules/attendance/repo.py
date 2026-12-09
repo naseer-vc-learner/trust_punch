@@ -20,6 +20,32 @@ def day_rows(conn: Connection, tenant_id: str, worker_id: str, day: str) -> list
     )
 
 
+def person_day_rows(conn: Connection, tenant_id: str, person_id: str, day: str) -> list[RowMapping]:
+    """One person's day as the company holds it, from every phone and every
+    worker id they punch under, in time order."""
+    return list(
+        conn.execute(
+            sa.text(
+                "SELECT id, worker_id, type, flags, device_id, auto, corrected, at_utc FROM punches"
+                " WHERE tenant_id = :t AND person_id = :p AND local_day = :d"
+                " AND superseded_by IS NULL ORDER BY at_utc, id"
+            ),
+            {"t": tenant_id, "p": person_id, "d": day},
+        ).mappings()
+    )
+
+
+def latest_worker_id(conn: Connection, tenant_id: str, person_id: str) -> str | None:
+    """The id the person's phone uses for them, from their newest punch."""
+    return conn.execute(
+        sa.text(
+            "SELECT worker_id FROM punches WHERE tenant_id = :t AND person_id = :p"
+            " AND device_id IS NOT NULL ORDER BY at_utc DESC LIMIT 1"
+        ),
+        {"t": tenant_id, "p": person_id},
+    ).scalar()
+
+
 def punches_of(
     conn: Connection, tenant_id: str, person_ids: list[str], first_day: str, last_day: str
 ) -> list[RowMapping]:

@@ -457,4 +457,191 @@ void main() {
       );
     });
   });
+
+  group('corrections and overtime', () {
+    const correctionJson = {
+      'id': 'c1',
+      'version': 2,
+      'employeeId': 'e1',
+      'code': 'E1',
+      'name': 'Asha',
+      'day': '2026-12-01',
+      'type': 'checkOut',
+      'at': '2026-12-01T12:00:00+00:00',
+      'offsetMinutes': 240,
+      'reason': 'Phone died',
+      'status': 'pending',
+    };
+
+    test('asking names the day, kind, local time and reason', () async {
+      server.status = 201;
+      server.json = correctionJson;
+      final c = await api.requestCorrection(
+        'tok',
+        day: '2026-12-01',
+        type: 'checkOut',
+        time: '16:00',
+        reason: 'Phone died',
+      );
+      final r = server.seen.single;
+      expect((r.method, r.path), ('POST', '/v1/corrections'));
+      expect(r.headers['authorization'], 'Bearer tok');
+      expect(r.body, {
+        'day': '2026-12-01',
+        'type': 'checkOut',
+        'time': '16:00',
+        'reason': 'Phone died',
+      });
+      expect(c.localTime, '16:00');
+    });
+
+    test('on behalf of someone, at a named place', () async {
+      server.status = 201;
+      server.json = correctionJson;
+      await api.requestCorrection(
+        'tok',
+        day: '2026-12-01',
+        type: 'checkIn',
+        time: '08:00',
+        reason: 'Forgot',
+        employeeId: 'e2',
+        placeId: 's9',
+      );
+      expect(server.seen.single.body!['employeeId'], 'e2');
+      expect(server.seen.single.body!['placeId'], 's9');
+    });
+
+    test('the list can be filtered by state', () async {
+      server.json = {
+        'items': [correctionJson],
+      };
+      final list = await api.corrections('tok', status: 'pending');
+      final r = server.seen.single;
+      expect((r.method, r.path), ('GET', '/v1/corrections'));
+      expect(r.query['status'], 'pending');
+      expect(list.single.id, 'c1');
+      server.seen.clear();
+      await api.corrections('tok');
+      expect(server.seen.single.query.containsKey('status'), isFalse);
+    });
+
+    test('each decision goes to its own path with the version', () async {
+      server.json = correctionJson;
+      await api.recommendCorrection('tok', 'c/1', version: 2, note: 'Saw him');
+      expect(server.seen.last.path, '/v1/corrections/c%2F1/recommend');
+      expect(server.seen.last.body, {'version': 2, 'note': 'Saw him'});
+
+      await api.approveCorrection('tok', 'c1', version: 2);
+      expect(server.seen.last.path, '/v1/corrections/c1/approve');
+      expect(server.seen.last.body, {'version': 2});
+
+      await api.rejectCorrection('tok', 'c1', version: 2, note: 'Not on shift');
+      expect(server.seen.last.path, '/v1/corrections/c1/reject');
+      expect(server.seen.last.body, {'version': 2, 'note': 'Not on shift'});
+
+      await api.withdrawCorrection('tok', 'c1');
+      expect(server.seen.last.path, '/v1/corrections/c1/withdraw');
+      expect(server.seen.last.method, 'POST');
+    });
+
+    test('overtime: the list, then a decision', () async {
+      server.json = {
+        'items': [
+          {
+            'id': 'd1',
+            'version': 3,
+            'employeeId': 'e1',
+            'day': '2026-12-01',
+            'status': 'present',
+            'overtimeState': 'pending',
+          },
+        ],
+      };
+      final days = await api.overtimeDays('tok');
+      expect(server.seen.last.path, '/v1/overtime');
+      expect(server.seen.last.query['state'], 'pending');
+      expect(days.single.overtimeState, 'pending');
+      await api.overtimeDays('tok', state: 'approved');
+      expect(server.seen.last.query['state'], 'approved');
+
+      server.json = {
+        'id': 'd1',
+        'employeeId': 'e1',
+        'day': '2026-12-01',
+        'status': 'present',
+        'overtimeState': 'approved',
+        'overtimeApprovedMinutes': 60,
+      };
+      final done = await api.approveOvertime(
+        'tok',
+        'd1',
+        version: 3,
+        minutes: 60,
+        note: 'Rush',
+      );
+      expect(server.seen.last.path, '/v1/overtime/d1/approve');
+      expect(server.seen.last.body, {
+        'version': 3,
+        'minutes': 60,
+        'note': 'Rush',
+      });
+      expect(done.overtimeApprovedMinutes, 60);
+
+      await api.approveOvertime('tok', 'd1', version: 3);
+      expect(server.seen.last.body, {'version': 3});
+
+      await api.rejectOvertime('tok', 'd1', version: 3);
+      expect(server.seen.last.path, '/v1/overtime/d1/reject');
+      expect(server.seen.last.body, {'version': 3});
+    });
+
+    test('the step-up sends the code with the session\'s token', () async {
+      server.status = 204;
+      await api.mfaStepUp('tok', '123456');
+      final r = server.seen.single;
+      expect((r.method, r.path), ('POST', '/v1/auth/mfa/step-up'));
+      expect(r.headers['authorization'], 'Bearer tok');
+      expect(r.body, {'code': '123456'});
+    });
+
+    test('a wrong step-up code is a refusal with its code', () async {
+      server.status = 403;
+      server.json = {
+        'detail': 'That code is not right',
+        'code': 'mfa_code_invalid',
+      };
+      await _expectProblem(
+        api.mfaStepUp('tok', '000000'),
+        ServerProblem.refused,
+        code: 'mfa_code_invalid',
+      );
+    });
+
+    test(
+      'a decision that needs a fresh code is told apart from a refusal',
+      () async {
+        server.status = 403;
+        server.json = {
+          'detail': 'Confirm with a fresh code',
+          'code': 'mfa_step_up_required',
+        };
+        await _expectProblem(
+          api.approveCorrection('tok', 'c1', version: 1),
+          ServerProblem.stepUpRequired,
+          code: 'mfa_step_up_required',
+        );
+        await _expectProblem(
+          api.approveOvertime('tok', 'd1', version: 1),
+          ServerProblem.stepUpRequired,
+          code: 'mfa_step_up_required',
+        );
+        server.json = {'detail': 'No', 'code': 'self_approval'};
+        await _expectProblem(
+          api.approveCorrection('tok', 'c1', version: 1),
+          ServerProblem.refused,
+          code: 'self_approval',
+        );
+      },
+    );
+  });
 }

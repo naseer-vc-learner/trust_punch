@@ -11,7 +11,7 @@ the same rules.
 """
 
 import json
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -412,10 +412,13 @@ def build_days(
     book: "Book",
     *,
     now: datetime | None,
+    approved_overtime: Mapping[str, int] | None = None,
 ) -> list[DayBuild]:
     """Every day from [first_day] to [last_day] (not later than today) as the
     engine needs it. [rows] are the person's standing punches over
-    `window(first_day, last_day)`, in time order. [now] None: every day is over."""
+    `window(first_day, last_day)`, in time order. [now] None: every day is over.
+    [approved_overtime] is the minutes of overtime a person approved, by day (0:
+    turned down); a day not in it has no decision."""
     site_id = person["home_site_id"]
     region_id = org.get_site(conn, tenant_id, site_id)["region_id"] if site_id else None
     zone = zone_of(conn, tenant_id, site_id)
@@ -453,6 +456,7 @@ def build_days(
             weekly_off=entry["weeklyOff"],
             holiday=entry["holiday"] is not None,
             now=seconds,
+            approved_overtime_minutes=(approved_overtime or {}).get(day),
         )
         out.append(DayBuild(day, facts, stamps, book.applied(site_id, region_id, day), live))
     return out

@@ -5,6 +5,7 @@ import '../../core/api/server_api.dart';
 import '../../core/session/auth_session.dart';
 import '../../data/roster.dart';
 import '../../sync/roster_sync.dart';
+import '../approvals/fix_punch.dart';
 import '../auth/messages.dart';
 import '../privacy/privacy_section.dart';
 import '../profile/profile_tab.dart';
@@ -167,6 +168,12 @@ class _StaffHomeState extends State<StaffHome> {
             ),
             const SizedBox(height: 20),
             RecentDaysCard(
+              api: widget.api,
+              session: widget.session,
+              today: today,
+            ),
+            const SizedBox(height: 20),
+            MyCorrectionsCard(
               api: widget.api,
               session: widget.session,
               today: today,
